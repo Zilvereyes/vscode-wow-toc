@@ -144,6 +144,46 @@ test("reports invalid XML text as unreadable", async t => {
     assert.match(result.notes[0], /^Root\.xml: unable to read XML/);
 });
 
+test("keeps denied references unverifiable and skips unknown client conditions", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-reference-access-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const deniedPath = path.join(root, "Denied.lua");
+    await fs.writeFile(path.join(root, "Demo.toc"), [
+        "Denied.lua",
+        "Missing.lua",
+        "[AllowLoadGameType unknown-future] Unknown.lua",
+    ].join("\n"));
+
+    const originalLstat = fs.lstat;
+    const deniedLookups = [];
+    fs.lstat = async (target, ...args) => {
+        if (path.resolve(target) === deniedPath) {
+            deniedLookups.push(target);
+            const error = new Error("synthetic access denial");
+            error.code = "EACCES";
+            throw error;
+        }
+        return originalLstat.call(fs, target, ...args);
+    };
+    try {
+        const inspected = await inspectAddonSources(root, "Demo.toc", sdk, { client: "classic-era" });
+        assert.deepEqual(inspected.files.map(({ target, status }) => [target.value, status]), [
+            ["Denied.lua", "unverifiable"],
+            ["Missing.lua", "missing"],
+        ]);
+        assert.equal(deniedLookups.length, 1);
+
+        const problems = await findFileReferenceProblems(root, "Demo.toc", sdk, undefined,
+            { client: "classic-era" });
+        assert.deepEqual(problems.missingByFile.map(({ missing }) => missing.map(({ target }) => target.value)), [
+            ["Missing.lua"],
+        ]);
+        assert.equal(deniedLookups.length, 2);
+    } finally {
+        fs.lstat = originalLstat;
+    }
+});
+
 test("bounds automatic diagnostic traversal", async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-diagnostic-limit-"));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
