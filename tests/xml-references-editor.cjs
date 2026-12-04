@@ -56,7 +56,7 @@ exports.run = async () => {
     const conditional = vscode.Uri.file(path.join(root, "PilotConditional.xml"));
     await fs.writeFile(conditional.fsPath,
         '<Ui xmlns="http://www.blizzard.com/wow/ui/"><Include file="OtherMissing.xml"/></Ui>');
-    await fs.writeFile(manifest, toc + "\r\nPilotConditional.xml [AllowLoadGameType vanilla]\r\n");
+    await fs.writeFile(manifest, toc + "\r\nPilotConditional.xml [AllowLoadGameType unknown-future]\r\n");
 
     const lineEnding = original.includes("\r\n") ? "\r\n" : "\n";
     const closing = original.lastIndexOf("</Ui>");
