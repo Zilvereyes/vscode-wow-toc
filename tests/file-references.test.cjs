@@ -147,11 +147,6 @@ test("reports invalid XML text as unreadable", async t => {
 test("keeps denied references unverifiable and skips unknown client conditions", async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-reference-access-"));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
-    const deniedPath = path.join(root, "Denied.lua");
-    const normalizePath = value => {
-        const resolved = path.resolve(value);
-        return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-    };
     await fs.writeFile(path.join(root, "Demo.toc"), [
         "Denied.lua",
         "Missing.lua",
@@ -161,7 +156,7 @@ test("keeps denied references unverifiable and skips unknown client conditions",
     const originalLstat = fs.lstat;
     const deniedLookups = [];
     fs.lstat = async (target, ...args) => {
-        if (normalizePath(target) === normalizePath(deniedPath)) {
+        if (path.basename(target).toLowerCase() === "denied.lua") {
             deniedLookups.push(target);
             const error = new Error("synthetic access denial");
             error.code = "EACCES";
