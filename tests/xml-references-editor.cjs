@@ -80,6 +80,12 @@ exports.run = async () => {
         assert.equal(diagnostic.message, message);
         assert.equal(diagnostic.severity, vscode.DiagnosticSeverity.Warning);
         assert.equal(document.getText(diagnostic.range), rawValue);
+        const sourceOffset = closing + extras.indexOf(rawValue);
+        assert.notEqual(extras.indexOf(rawValue), -1, "Expected target in astral-Unicode fixture text");
+        assert.deepEqual(diagnostic.range, new vscode.Range(
+            document.positionAt(sourceOffset),
+            document.positionAt(sourceOffset + rawValue.length),
+        ), "Diagnostic range must match the source UTF-16 offsets after the astral character");
     }
     assert.deepEqual(warningList(conditional), []);
     editor = await vscode.window.showTextDocument(document);
