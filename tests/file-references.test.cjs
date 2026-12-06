@@ -155,13 +155,16 @@ test("keeps denied references unverifiable and skips unknown client conditions",
 
     const originalLstat = fs.lstat;
     const deniedLookups = [];
+    const unknownConditionLookups = [];
     fs.lstat = async (target, ...args) => {
-        if (path.basename(target).toLowerCase() === "denied.lua") {
+        const basename = path.basename(target).toLowerCase();
+        if (basename === "denied.lua") {
             deniedLookups.push(target);
             const error = new Error("synthetic access denial");
             error.code = "EACCES";
             throw error;
         }
+        if (basename === "unknown.lua") unknownConditionLookups.push(target);
         return originalLstat.call(fs, target, ...args);
     };
     try {
@@ -171,6 +174,7 @@ test("keeps denied references unverifiable and skips unknown client conditions",
             ["Missing.lua", "missing"],
         ]);
         assert.equal(deniedLookups.length, 1);
+        assert.equal(unknownConditionLookups.length, 0);
 
         const problems = await findFileReferenceProblems(root, "Demo.toc", sdk, undefined,
             { client: "classic-era" });
@@ -178,6 +182,7 @@ test("keeps denied references unverifiable and skips unknown client conditions",
             ["Missing.lua"],
         ]);
         assert.equal(deniedLookups.length, 2);
+        assert.equal(unknownConditionLookups.length, 0);
     } finally {
         fs.lstat = originalLstat;
     }
