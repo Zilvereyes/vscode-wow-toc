@@ -428,3 +428,19 @@ test("checks a TOC larger than the earlier 8 MiB per-file limit", async t => {
     assert.equal(result.truncated, undefined);
     assert.deepEqual(result.files.map(item => [item.target.value, item.status]), [["Missing.lua", "missing"]]);
 });
+
+test("a TOC the check stops before parsing is reported incomplete, not empty", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-unread-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.writeFile(path.join(root, "Demo.toc"), "## SavedVariables: DemoDB\nDemo.lua\n");
+    await fs.writeFile(path.join(root, "Demo.lua"), "");
+    // Reading, the time limit, the line limit before parsing, and the parser-output limit after it.
+    for (const limits of [{ maxFileBytes: 10 }, { maxElapsedMs: 0 }, { maxTocLines: 1 }, { maxParserItems: 1 }]) {
+        const result = await inspectAddonSources(root, "Demo.toc", sdk, {}, { limits });
+        assert.equal(result.truncated, true, JSON.stringify(limits));
+        assert.equal(result.manifestStatus, "incomplete", JSON.stringify(limits));
+    }
+    const full = await inspectAddonSources(root, "Demo.toc", sdk, {});
+    assert.equal(full.manifestStatus, "found");
+    assert.equal(full.savedVariables.length, 1);
+});

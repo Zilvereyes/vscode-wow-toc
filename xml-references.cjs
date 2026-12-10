@@ -201,24 +201,30 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
         }
     }
 
+    // A limit that stops the check before the TOC is parsed leaves nothing known about it, not an empty TOC.
+    function unreadManifest() {
+        if (result.truncated) result.manifestStatus = "incomplete";
+        return result;
+    }
+
     const manifestFile = path.join(directory, manifestName);
     const text = await readText(manifest.file, manifestFile);
-    if (text === undefined) return result;
+    if (text === undefined) return unreadManifest();
     // Bound the parser's input before it runs, because it builds its whole output at once.
     const shape = tocShape(text);
     if (shape.lines > limits.maxTocLines) {
         truncate(result, "Reference check stopped because " + manifestName + " has more than " +
             limits.maxTocLines + " lines.");
-        return result;
+        return unreadManifest();
     }
     if (shape.entries > limits.maxParserItems) {
         truncate(result, "Reference check stopped because parser output exceeded " + limits.maxParserItems + " items.");
-        return result;
+        return unreadManifest();
     }
     const parsed = sdk.parseToc(text, manifestFile);
-    if (!continueScan()) return result;
+    if (!continueScan()) return unreadManifest();
     if (!countParserItems(parsed.diagnostics.length + parsed.metadata.fileEntries.length +
-        parsed.metadata.savedVariableDeclarations.length)) return result;
+        parsed.metadata.savedVariableDeclarations.length)) return unreadManifest();
     result.parserErrors = parsed.diagnostics.filter(issue => issue.severity === "error");
     if (result.parserErrors.length) {
         result.manifestStatus = "invalid";

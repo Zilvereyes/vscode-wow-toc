@@ -125,3 +125,66 @@ test("a dangling link at the generated file cannot create an external target", a
         { code: "UnsafeWorkspacePath" });
     await assert.rejects(fs.lstat(missing), { code: "ENOENT" });
 });
+
+test("a folder swapped for a link while a new file is opened receives no bytes", async t => {
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    for (const suffix of [".bak", ".tmp"]) {
+        const { root, outside } = await workspace(t);
+        const library = path.join(root, "Editor", "LuaLS");
+        const moved = path.join(root, "Moved");
+        const original = Buffer.from(generatedHeader + "Original = nil\n");
+        await fs.mkdir(library, { recursive: true });
+        await fs.writeFile(path.join(library, "SavedVariables.lua"), original);
+
+        // The swap happens after the folder checks and before the new file is opened.
+        const open = fs.open;
+        let swapped;
+        fs.open = async (file, ...rest) => {
+            if (swapped === undefined && String(file).endsWith(suffix)) {
+                await fs.rename(library, moved);
+                swapped = await linkOrSkip(t, outside, library, linkType);
+            }
+            return open(file, ...rest);
+        };
+        try {
+            await assert.rejects(() => replaceSavedVariablesFile(root, original, Buffer.from(generatedHeader + "New = nil\n")),
+                /symbolic link|changed during synchronization/);
+        } finally {
+            fs.open = open;
+        }
+        if (!swapped) return;
+        for (const name of await fs.readdir(outside)) {
+            assert.equal((await fs.stat(path.join(outside, name))).size, 0, suffix + ": " + name);
+        }
+        assert.deepEqual(await fs.readFile(path.join(moved, "SavedVariables.lua")), original);
+    }
+});
+
+test("beforeReplace runs before the backup and right before the rename, and can cancel either", async t => {
+    const { root } = await workspace(t);
+    const library = path.join(root, "Editor", "LuaLS");
+    const first = Buffer.from(generatedHeader + "First = nil\n");
+    const second = Buffer.from(generatedHeader + "Second = nil\n");
+    await replaceSavedVariablesFile(root, undefined, first);
+    const backups = async () => (await fs.readdir(library)).filter(name => name.endsWith(".bak"));
+
+    await assert.rejects(() => replaceSavedVariablesFile(root, first, second,
+        { beforeReplace: async () => { throw new Error("unsaved edit"); } }), /unsaved edit/);
+    assert.deepEqual(await backups(), []);
+
+    let calls = 0;
+    await assert.rejects(() => replaceSavedVariablesFile(root, first, second, {
+        beforeReplace: async () => {
+            if (++calls === 2) throw new Error("unsaved edit");
+        },
+    }), /unsaved edit/);
+    assert.equal(calls, 2);
+    assert.deepEqual((await readSavedVariablesFile(root)).bytes, first);
+    assert.equal((await backups()).length, 1);
+    assert.deepEqual((await fs.readdir(library)).filter(name => name.endsWith(".tmp")), []);
+
+    calls = 0;
+    await replaceSavedVariablesFile(root, first, second, { beforeReplace: async () => { calls++; } });
+    assert.equal(calls, 2);
+    assert.deepEqual((await readSavedVariablesFile(root)).bytes, second);
+});
