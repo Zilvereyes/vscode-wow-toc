@@ -25,6 +25,8 @@ const defaultSecurityLimits = Object.freeze({
     // TOC file entries, SavedVariables declarations and diagnostics, plus parsed XML references.
     maxParserItems: 10000,
     maxElapsedMs: 10000,
+    // The SDK's TOC parser has no limits of its own, and its memory grows with the number of lines.
+    maxTocLines: 400000,
 });
 
 function securityLimits(overrides = {}) {
@@ -36,6 +38,32 @@ function truncate(result, message) {
     result.truncated = true;
     result.truncationMessage = message;
     result.notes.push(message);
+}
+
+// Counts lines, and lines that can become file entries, without building anything per line.
+// Only a # in the first column starts a comment or metadata; an indented # line is a file name.
+function tocShape(text) {
+    let lines = 1;
+    let entries = 0;
+    let column = 0;
+    let counted = false;
+    for (let index = 0; index < text.length; index++) {
+        const code = text.charCodeAt(index);
+        if (code === 10 || code === 13) {
+            if (code === 13 && text.charCodeAt(index + 1) === 10) index++;
+            ++lines;
+            column = 0;
+            counted = false;
+            continue;
+        }
+        if (column === 0 && code === 35) counted = true;
+        if (!counted && code !== 32 && code !== 9) {
+            ++entries;
+            counted = true;
+        }
+        ++column;
+    }
+    return { lines, entries };
 }
 
 function relativeParts(value) {
@@ -176,6 +204,17 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     const manifestFile = path.join(directory, manifestName);
     const text = await readText(manifest.file, manifestFile);
     if (text === undefined) return result;
+    // Bound the parser's input before it runs, because it builds its whole output at once.
+    const shape = tocShape(text);
+    if (shape.lines > limits.maxTocLines) {
+        truncate(result, "Reference check stopped because " + manifestName + " has more than " +
+            limits.maxTocLines + " lines.");
+        return result;
+    }
+    if (shape.entries > limits.maxParserItems) {
+        truncate(result, "Reference check stopped because parser output exceeded " + limits.maxParserItems + " items.");
+        return result;
+    }
     const parsed = sdk.parseToc(text, manifestFile);
     if (!continueScan()) return result;
     if (!countParserItems(parsed.diagnostics.length + parsed.metadata.fileEntries.length +

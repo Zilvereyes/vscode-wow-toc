@@ -369,11 +369,36 @@ test("bounds elapsed time and SDK output", async t => {
 test("default limits are four times the largest measured add-on", () => {
     // Largest values measured across 263 TOC files of real Classic Era add-ons.
     const measured = { maxFileBytes: 13148506, maxTotalBytes: 13148506, maxXmlFiles: 100, maxReferences: 501,
-        maxDepth: 4, maxParserItems: 517, maxElapsedMs: 835 };
+        maxDepth: 4, maxParserItems: 517, maxElapsedMs: 835, maxTocLines: 94230 };
     for (const [name, value] of Object.entries(measured)) {
         assert.ok(defaultSecurityLimits[name] >= 4 * value, name + " is below four times " + value);
     }
     assert.ok(Object.isFrozen(defaultSecurityLimits));
+});
+
+test("bounds TOC lines and file entries before the SDK parses them", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-shape-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    // An indented # line is a file name to the SDK, so it counts as an entry. Blank lines do not.
+    await fs.writeFile(path.join(root, "Demo.toc"), "## Title: Demo\r\n# Comment\r\n  \r\nA.lua\r\n  # Indented.lua\n");
+    let parsed = 0;
+    const counting = { ...sdk, parseToc: (...args) => (++parsed, sdk.parseToc(...args)) };
+
+    const lineBound = await inspectAddonSources(root, "Demo.toc", counting, {}, { limits: { maxTocLines: 5 } });
+    assert.deepEqual(lineBound.files, []);
+    assert.equal(lineBound.truncationMessage, "Reference check stopped because Demo.toc has more than 5 lines.");
+
+    const entryBound = await inspectAddonSources(root, "Demo.toc", counting, {}, { limits: { maxParserItems: 1 } });
+    assert.deepEqual(entryBound.files, []);
+    assert.equal(entryBound.truncationMessage, "Reference check stopped because parser output exceeded 1 items.");
+    assert.equal(parsed, 0);
+
+    const exact = await inspectAddonSources(root, "Demo.toc", counting, {}, { limits: { maxTocLines: 6, maxParserItems: 3 } });
+    assert.equal(exact.truncationMessage, undefined);
+    assert.equal(parsed, 1);
+    const twoEntries = await inspectAddonSources(root, "Demo.toc", counting, {}, { limits: { maxParserItems: 1 } });
+    assert.equal(twoEntries.truncationMessage, "Reference check stopped because parser output exceeded 1 items.");
+    assert.equal(parsed, 1);
 });
 
 test("checks a TOC larger than the earlier 8 MiB per-file limit", async t => {
