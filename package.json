@@ -118,7 +118,7 @@
     "url": "https://github.com/Zilvereyes/vscode-wow-addon-toc.git"
   },
   "scripts": {
-    "test": "node --test tests/grammar.test.cjs tests/saved-variables.test.cjs tests/theme.test.cjs tests/file-references.test.cjs tests/check-addon.test.cjs",
+    "test": "node --test tests/grammar.test.cjs tests/saved-variables.test.cjs tests/theme.test.cjs tests/file-references.test.cjs tests/check-addon.test.cjs tests/reference-scheduler.test.cjs",
     "build:sdk": "node build-sdk.cjs",
     "package:vsix": "npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --no-dependencies"
   },
