@@ -67,7 +67,8 @@ function countCommas(text) {
 // the client reads 1024 characters of a line, a line over that gets a warning, a ## line without a valid
 // directive or with an unknown annotation gets an error, list fields get a warning per empty item, each
 // SavedVariables item can give a declaration and two warnings, and a file line gives an entry and maybe
-// a leading-whitespace warning. Comments and other directives give nothing.
+// a leading-whitespace warning, which also follows an inline condition at its start. Comments and other
+// directives give nothing.
 function estimateTocItems(text) {
     let items = 0;
     let first = true;
@@ -91,7 +92,7 @@ function estimateTocItems(text) {
             continue;
         }
         if (line.startsWith("#")) continue;
-        items += /^\s/.test(line) ? 2 : 1;
+        items += 2;
     }
     return items;
 }
