@@ -3,11 +3,10 @@ const vscode = require("vscode");
 const { inspectAddonSources } = require("./xml-references.cjs");
 const { normalizeTocSelection } = require("./toc-client.cjs");
 
-const command = "zilvereyes.wowToc.checkAddon";
-const scheme = "wow-toc-report";
 const labels = { toc: "TOC XML", "toc-lua": "TOC Lua", include: "Include", script: "Script" };
 const statuses = { unverifiable: "unverified", incomplete: "incomplete XML", cycle: "Include cycle" };
 const inlineControlPattern = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
+// This file is shared with wow-addon-dev. Extension-specific names come from registerAddonCheck's config.
 const inlineControlsPattern = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
 
 function escapeInline(value) {
@@ -83,9 +82,9 @@ function buildReport(directory, manifest, settings, result) {
     return { text: lines.join("\n") + "\n", links };
 }
 
-async function pickFolder(active) {
+async function pickFolder(active, config) {
     const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === "file");
-    const current = active?.scheme === scheme
+    const current = active?.scheme === config.scheme
         ? folders.find(folder => folder.uri.toString() === active.query)
         : active && vscode.workspace.getWorkspaceFolder(active);
     if (current?.uri.scheme === "file") return current;
@@ -117,11 +116,16 @@ async function pickManifest(folder, active, output, { setting, xmlSetting, selec
     if (name) return vscode.Uri.joinPath(folder.uri, name);
 }
 
+/**
+ * config: command, scheme, outputName, readSetting(folderUri, name), setting, xmlSetting, xmlClient,
+ * xmlLocale and selectedManifest(folder, output, name).
+ */
 function registerAddonCheck(context, config) {
+    const { command, scheme } = config;
     const reports = new Map();
     const requests = new Map();
     const change = new vscode.EventEmitter();
-    const output = vscode.window.createOutputChannel("WoW TOC Check AddOn");
+    const output = vscode.window.createOutputChannel(config.outputName);
 
     context.subscriptions.push(output, change,
         vscode.workspace.registerTextDocumentContentProvider(scheme, {
@@ -141,7 +145,7 @@ function registerAddonCheck(context, config) {
             }
             const active = vscode.window.activeTextEditor?.document.uri;
             try {
-                const folder = await pickFolder(active);
+                const folder = await pickFolder(active, config);
                 if (!folder) return;
                 const previous = active?.scheme === scheme && reports.get(active.toString());
                 const manifest = previous?.manifest ?? await pickManifest(folder, active, output, config);
@@ -155,10 +159,9 @@ function registerAddonCheck(context, config) {
                 const request = Symbol();
                 requests.set(key, request);
                 try {
-                    const settings = vscode.workspace.getConfiguration(undefined, folder.uri);
                     const selection = normalizeTocSelection({
-                        client: settings.get(config.xmlClient),
-                        textLocale: settings.get(config.xmlLocale),
+                        client: config.readSetting(folder.uri, config.xmlClient),
+                        textLocale: config.readSetting(folder.uri, config.xmlLocale),
                     });
                     const result = await vscode.window.withProgress({
                         location: vscode.ProgressLocation.Window,
