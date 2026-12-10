@@ -4,7 +4,7 @@ const { TextDecoder, TextEncoder } = require("node:util");
 const { generateSavedVariables, generatedHeader } = require("./saved-variables.cjs");
 const { readSavedVariablesManifest, readSavedVariablesFile, replaceSavedVariablesFile } = require("./saved-variables-file.cjs");
 
-const { findFileReferenceProblems } = require("./xml-references.cjs");
+const { createSerialRun, watchXmlReferences } = require("./reference-scheduler.cjs");
 const { registerAddonCheck } = require("./check-addon.cjs");
 
 const setting = "zilvereyes.wowToc.savedVariablesManifest";
@@ -58,103 +58,6 @@ async function updateEditorGlobals(folder, manifest, output) {
     if (result.conditional) output.appendLine("Conditional declarations awaiting client selection: " + result.conditional);
 }
 
-function watchXmlReferences(folder, manifest, output) {
-    const diagnostics = vscode.languages.createDiagnosticCollection("wow-toc-xml-references");
-    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/*"));
-    const manifestName = manifest.path.split("/").pop();
-    const configuration = vscode.workspace.getConfiguration(undefined, folder.uri);
-    const settings = { client: configuration.get(xmlClient), textLocale: configuration.get(xmlLocale) };
-    let timer;
-    let revision = 0;
-    let controller;
-
-    function schedule() {
-        const requested = ++revision;
-        clearTimeout(timer);
-        controller?.abort();
-        const currentController = new AbortController();
-        controller = currentController;
-        timer = setTimeout(async () => {
-            const notes = [];
-            try {
-                const { missingByFile, parserErrors, truncationMessage } = await findFileReferenceProblems(folder.uri.fsPath, manifestName,
-                    require("./dist/sdk.cjs"), message => notes.push(message), settings,
-                    { signal: currentController.signal });
-                if (requested !== revision) return;
-                for (const note of notes) output.appendLine(folder.name + ": " + note);
-                const entries = missingByFile.map(({ file, missing }) => [vscode.Uri.file(file), missing.map(reference => {
-                    const { start, end } = reference.target.source.range;
-                    const range = new vscode.Range(start.line, start.column, end.line, end.column);
-                    const label = { include: "Include", script: "Script", toc: "TOC XML", "toc-lua": "TOC Lua" }[reference.kind];
-                    const warning = new vscode.Diagnostic(range,
-                        "Missing " + label + " file: " + reference.target.value, vscode.DiagnosticSeverity.Warning);
-                    warning.source = "Zilvereyes WoW TOC";
-                    warning.code = "WOWTOC001";
-                    return warning;
-                })]);
-                const manifestDiagnostics = parserErrors.map(issue => {
-                    const { start, end } = issue.source.range;
-                    const range = new vscode.Range(start.line, start.column, end.line, end.column);
-                    const diagnostic = new vscode.Diagnostic(range, issue.message, vscode.DiagnosticSeverity.Error);
-                    diagnostic.source = "Zilvereyes WoW TOC";
-                    diagnostic.code = issue.code;
-                    return diagnostic;
-                });
-                if (truncationMessage) {
-                    const diagnostic = new vscode.Diagnostic(new vscode.Range(0, 0, 0, 0),
-                        truncationMessage, vscode.DiagnosticSeverity.Warning);
-                    diagnostic.source = "Zilvereyes WoW TOC";
-                    diagnostic.code = "WOWTOC002";
-                    manifestDiagnostics.push(diagnostic);
-                }
-                if (manifestDiagnostics.length) {
-                    const existing = entries.find(([uri]) => uri.toString() === manifest.toString());
-                    if (existing) existing[1].push(...manifestDiagnostics);
-                    else entries.push([manifest, manifestDiagnostics]);
-                }
-                const current = new Set(entries.map(([uri]) => uri.toString()));
-                diagnostics.forEach(uri => {
-                    if (!current.has(uri.toString())) entries.push([uri, undefined]);
-                });
-                diagnostics.set(entries);
-            } catch (error) {
-                if (requested !== revision) return;
-                diagnostics.clear();
-                output.appendLine(folder.name + ": " + error.message);
-            } finally {
-                if (controller === currentController) controller = undefined;
-            }
-        }, 200);
-    }
-
-    function sourceChanged(uri) {
-        if (uri.scheme !== "file") return;
-        const relative = path.relative(folder.uri.fsPath, uri.fsPath);
-        if (!relative || path.isAbsolute(relative) || relative.startsWith(".." + path.sep)) return;
-        if (uri.toString() === manifest.toString() || /\.xml$/i.test(relative)) schedule();
-    }
-
-    const events = [
-        watcher.onDidCreate(schedule),
-        watcher.onDidDelete(schedule),
-        watcher.onDidChange(sourceChanged),
-        vscode.workspace.onDidSaveTextDocument(document => sourceChanged(document.uri)),
-    ];
-    schedule();
-    return {
-        dispose() {
-            disposed = true;
-            ++revision;
-            clearTimeout(timer);
-            controller?.abort();
-            controller = undefined;
-            for (const event of events) event.dispose();
-            watcher.dispose();
-            diagnostics.dispose();
-        },
-    };
-}
-
 function activate(context) {
     const output = vscode.window.createOutputChannel("WoW TOC SavedVariables");
     const xmlOutput = vscode.window.createOutputChannel("WoW TOC XML References");
@@ -171,23 +74,12 @@ function activate(context) {
         const manifest = selectedManifest(folder, output);
         if (!manifest) return;
         const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "*.toc"));
-        let pending = Promise.resolve();
-        let timer;
-        let disposed = false;
+        const runner = createSerialRun(() => updateEditorGlobals(folder, manifest, output),
+            { onError: error => output.appendLine(folder.name + ": " + error.message) });
 
         function schedule(uri) {
             if (uri && uri.toString() !== manifest.toString()) return;
-            clearTimeout(timer);
-            timer = setTimeout(() => {
-                pending = pending.then(async () => {
-                    if (disposed) return;
-                    try {
-                        await updateEditorGlobals(folder, manifest, output);
-                    } catch (error) {
-                        output.appendLine(folder.name + ": " + error.message);
-                    }
-                });
-            }, 200);
+            runner.schedule();
         }
 
         const events = [
@@ -198,8 +90,7 @@ function activate(context) {
         ];
         folders.set(folder.uri.toString(), {
             dispose() {
-                disposed = true;
-                clearTimeout(timer);
+                runner.dispose();
                 for (const event of events) event.dispose();
                 watcher.dispose();
             },
@@ -214,7 +105,13 @@ function activate(context) {
                 watch(folder);
                 if (folder.uri.scheme !== "file") continue;
                 const manifest = selectedManifest(folder, xmlOutput, xmlSetting);
-                if (manifest) xmlWatchers.push(watchXmlReferences(folder, manifest, xmlOutput));
+                if (!manifest) continue;
+                const configuration = vscode.workspace.getConfiguration(undefined, folder.uri);
+                xmlWatchers.push(watchXmlReferences(vscode, folder, manifest, xmlOutput, {
+                    source: "Zilvereyes WoW TOC",
+                    settings: { client: configuration.get(xmlClient), textLocale: configuration.get(xmlLocale) },
+                    sdk: require("./dist/sdk.cjs"),
+                }));
             }
         }
     }
