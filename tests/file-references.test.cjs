@@ -98,6 +98,26 @@ test("reports Includes at their reference position and keeps repeated references
     assert.deepEqual(missing.missing.map(reference => reference.target.value), ["Missing.lua"]);
 });
 
+test("traverses a hard-linked XML file again from another folder", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-alias-folders-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.mkdir(path.join(root, "A"));
+    await fs.mkdir(path.join(root, "B"));
+    await fs.writeFile(path.join(root, "Demo.toc"), "A\\Root.xml\nB\\Root.xml\n");
+    await fs.writeFile(path.join(root, "A", "Root.xml"),
+        '<Ui xmlns="http://www.blizzard.com/wow/ui/"><Script file="Local.lua"/></Ui>');
+    await fs.link(path.join(root, "A", "Root.xml"), path.join(root, "B", "Root.xml"));
+    await fs.writeFile(path.join(root, "A", "Local.lua"), "return 1\n");
+
+    for (const repeatIncludes of [false, true]) {
+        const result = await inspectAddonSources(root, "Demo.toc", sdk, {}, { repeatIncludes });
+        const scripts = result.files.filter(row => row.kind !== "toc");
+        assert.deepEqual(scripts.map(row => [path.relative(root, row.target.source.file), row.status]), [
+            [path.join("A", "Root.xml"), "found"], [path.join("B", "Root.xml"), "missing"],
+        ], "repeatIncludes " + repeatIncludes);
+    }
+});
+
 test("uses physical XML identities for aliases in diagnostic traversal", async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-physical-identity-"));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
