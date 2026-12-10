@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { generateSavedVariables, generatedHeader } = require("../saved-variables.cjs");
-const { readSavedVariablesFile, replaceSavedVariablesFile } = require("../saved-variables-file.cjs");
+const { readSavedVariablesManifest, readSavedVariablesFile, replaceSavedVariablesFile } = require("../saved-variables-file.cjs");
 const sdk = require("../dist/sdk.cjs");
 
 const name = "Fixture.toc";
@@ -92,4 +92,36 @@ test("generated file writes reject links to existing generated files", async t =
     if (!await linkOrSkip(t, outsideTarget, target, "file")) return;
     await assert.rejects(() => replaceSavedVariablesFile(root, original, Buffer.from(generatedHeader)), /symbolic link/);
     assert.deepEqual(await fs.readFile(outsideTarget), original);
+});
+
+test("the manifest is read only from a regular file in the workspace root", async t => {
+    const { root } = await workspace(t);
+    await fs.writeFile(path.join(root, name), "## SavedVariables: Initial\n");
+    const manifest = await readSavedVariablesManifest(root, name);
+    assert.equal(manifest.root, await fs.realpath(root));
+    assert.equal(manifest.bytes.toString(), "## SavedVariables: Initial\n");
+    await fs.mkdir(path.join(root, "Sub"));
+    await fs.writeFile(path.join(root, "Sub", name), "## SavedVariables: Nested\n");
+    for (const outsideName of ["../" + name, "Sub/" + name, "Sub\\" + name]) {
+        await assert.rejects(readSavedVariablesManifest(root, outsideName), { code: "UnsafeWorkspacePath" }, outsideName);
+    }
+});
+
+test("a linked manifest is rejected without reading the file it points to", async t => {
+    const { root, outside } = await workspace(t);
+    const external = path.join(outside, "Outside.toc");
+    await fs.writeFile(external, "## SavedVariables: Outside\n");
+    if (!await linkOrSkip(t, external, path.join(root, name), "file")) return;
+    await assert.rejects(readSavedVariablesManifest(root, name), { code: "UnsafeWorkspacePath" });
+});
+
+test("a dangling link at the generated file cannot create an external target", async t => {
+    const { root, outside } = await workspace(t);
+    const library = path.join(root, "Editor", "LuaLS");
+    await fs.mkdir(library, { recursive: true });
+    const missing = path.join(outside, "Missing.lua");
+    if (!await linkOrSkip(t, missing, path.join(library, "SavedVariables.lua"), "file")) return;
+    await assert.rejects(replaceSavedVariablesFile(root, undefined, Buffer.from(generatedHeader)),
+        { code: "UnsafeWorkspacePath" });
+    await assert.rejects(fs.lstat(missing), { code: "ENOENT" });
 });

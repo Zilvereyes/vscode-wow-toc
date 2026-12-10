@@ -2,7 +2,7 @@ const vscode = require("vscode");
 const path = require("node:path");
 const { TextDecoder, TextEncoder } = require("node:util");
 const { generateSavedVariables, generatedHeader } = require("./saved-variables.cjs");
-const { readSavedVariablesFile, replaceSavedVariablesFile } = require("./saved-variables-file.cjs");
+const { readSavedVariablesManifest, readSavedVariablesFile, replaceSavedVariablesFile } = require("./saved-variables-file.cjs");
 
 const { findFileReferenceProblems } = require("./xml-references.cjs");
 const { registerAddonCheck } = require("./check-addon.cjs");
@@ -28,7 +28,8 @@ async function updateEditorGlobals(folder, manifest, output) {
     if (folder.uri.scheme !== "file") {
         throw new Error("SavedVariables generation requires a local file workspace.");
     }
-    const source = decoder.decode(await vscode.workspace.fs.readFile(manifest));
+    const { bytes } = await readSavedVariablesManifest(folder.uri.fsPath, path.basename(manifest.fsPath));
+    const source = decoder.decode(bytes);
     const result = generateSavedVariables(manifest.fsPath, source, require("./dist/sdk.cjs"));
     const current = await readSavedVariablesFile(folder.uri.fsPath);
     const target = vscode.Uri.joinPath(folder.uri, "Editor", "LuaLS", "SavedVariables.lua");

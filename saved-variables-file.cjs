@@ -6,9 +6,13 @@ const { randomUUID } = require("node:crypto");
 const directoryParts = ["Editor", "LuaLS"];
 const filename = "SavedVariables.lua";
 
-function unsafePath() {
-    return new Error("Refusing to generate Editor/LuaLS/SavedVariables.lua because its path contains " +
-        "a symbolic link, reparse point, or non-directory component.");
+// This file is shared with wow-addon-dev.
+
+function unsafePath(message = "Refusing to generate Editor/LuaLS/SavedVariables.lua because its path contains " +
+    "a symbolic link, reparse point, or non-directory component.") {
+    const error = new Error(message);
+    error.code = "UnsafeWorkspacePath";
+    return error;
 }
 
 function changedFile() {
@@ -121,6 +125,36 @@ async function writeExclusive(file, bytes, mode) {
     }
 }
 
+/** Reads the TOC file only when it is a regular file directly in the workspace root. */
+async function readSavedVariablesManifest(rootPath, manifestName) {
+    const root = await fs.realpath(rootPath);
+    await inspectDirectory(root, root);
+    const refused = () => unsafePath("Refusing to read " + manifestName + " for SavedVariables because it is not " +
+        "a regular file in the workspace root, or it is a symbolic link or reparse point.");
+    if (typeof manifestName !== "string" || !manifestName || /[\\/]/.test(manifestName) ||
+        manifestName === "." || manifestName === "..") throw refused();
+    const file = path.join(root, manifestName);
+    const before = await fs.lstat(file);
+    if (before.isSymbolicLink() || !before.isFile()) throw refused();
+    let handle;
+    try {
+        handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    } catch (error) {
+        if (error.code === "ELOOP") throw refused();
+        throw error;
+    }
+    let bytes;
+    try {
+        const opened = await handle.stat();
+        if (!opened.isFile() || !sameFile(before, opened)) throw changedFile();
+        if (!isInside(root, await fs.realpath(file))) throw refused();
+        bytes = await handle.readFile();
+    } finally {
+        await handle.close();
+    }
+    return { root, bytes };
+}
+
 async function readSavedVariablesFile(rootPath) {
     const layout = await prepareLayout(rootPath);
     const current = await readTarget(layout);
@@ -161,4 +195,4 @@ async function replaceSavedVariablesFile(rootPath, expectedBytes, replacementByt
     }
 }
 
-module.exports = { readSavedVariablesFile, replaceSavedVariablesFile };
+module.exports = { readSavedVariablesManifest, readSavedVariablesFile, replaceSavedVariablesFile };
