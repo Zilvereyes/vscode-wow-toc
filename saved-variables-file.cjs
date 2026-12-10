@@ -114,9 +114,28 @@ async function expectedTarget(layout, expectedBytes) {
     return current;
 }
 
-async function writeExclusive(file, bytes, mode) {
-    const handle = await fs.open(file, "wx", mode);
+// Before anything is written, the new file must still be the entry in the checked folder inside the workspace,
+// so a folder swapped for a link between the check and the open cannot receive the bytes.
+async function verifyCreated(rootPath, layout, file, handle) {
+    const current = await refreshedLayout(rootPath, layout.root);
+    if (current.library !== layout.library) throw changedFile();
+    const opened = await handle.stat();
+    const linked = await fs.lstat(file);
+    if (!opened.isFile() || linked.isSymbolicLink() || !linked.isFile() || !sameFile(opened, linked)) throw unsafePath();
+    if (!isInside(layout.root, await fs.realpath(file))) throw unsafePath();
+}
+
+async function writeExclusive(rootPath, layout, file, bytes, mode) {
+    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+    let handle;
     try {
+        handle = await fs.open(file, flags, mode ?? 0o666);
+    } catch (error) {
+        if (error.code === "EEXIST" || error.code === "ELOOP") throw unsafePath();
+        throw error;
+    }
+    try {
+        await verifyCreated(rootPath, layout, file, handle);
         await handle.writeFile(bytes);
         if (mode !== undefined) await handle.chmod(mode);
         await handle.sync();
@@ -161,26 +180,34 @@ async function readSavedVariablesFile(rootPath) {
     return { path: layout.target, bytes: current?.bytes };
 }
 
-async function replaceSavedVariablesFile(rootPath, expectedBytes, replacementBytes) {
+/**
+ * Replaces the generated file when it still holds expectedBytes (undefined: when it does not exist yet).
+ * beforeReplace runs before the backup is written and again right before the rename; it throws to cancel,
+ * for example when an editor holds unsaved changes to the file.
+ */
+async function replaceSavedVariablesFile(rootPath, expectedBytes, replacementBytes, { beforeReplace } = {}) {
     const initial = await prepareLayout(rootPath);
     const current = await expectedTarget(initial, expectedBytes);
     const mode = current ? current.stat.mode & 0o777 : undefined;
     let backup;
     if (expectedBytes !== undefined) {
+        await beforeReplace?.();
         const layout = await refreshedLayout(rootPath, initial.root);
         await expectedTarget(layout, expectedBytes);
         backup = layout.target + "." + randomUUID() + ".bak";
-        await writeExclusive(backup, expectedBytes, mode);
+        await writeExclusive(rootPath, layout, backup, expectedBytes, mode);
     }
 
     const stagedLayout = await refreshedLayout(rootPath, initial.root);
     await expectedTarget(stagedLayout, expectedBytes);
     const staged = path.join(stagedLayout.library, "." + filename + "." + randomUUID() + ".tmp");
     try {
-        await writeExclusive(staged, replacementBytes, mode);
+        await writeExclusive(rootPath, stagedLayout, staged, replacementBytes, mode);
         const finalLayout = await refreshedLayout(rootPath, initial.root);
         await expectedTarget(finalLayout, expectedBytes);
         if (finalLayout.library !== stagedLayout.library) throw changedFile();
+        // Last, so an edit made while the checks above wait on the file system is still caught.
+        await beforeReplace?.();
         // Renaming a same-directory staged file replaces the final entry instead of following it.
         await fs.rename(staged, finalLayout.target);
         const completed = await readTarget(finalLayout);

@@ -49,10 +49,17 @@ async function updateEditorGlobals(folder, manifest, output) {
         }
         const version = document.version;
         const disk = (await readSavedVariablesFile(folder.uri.fsPath)).bytes;
-        if (document.isDirty || document.version !== version || !Buffer.from(disk).equals(previousBytes)) {
+        if (document.isDirty || document.version !== version || !disk || !Buffer.from(disk).equals(previousBytes)) {
             throw new Error("The generated editor file changed during synchronization.");
         }
-        await replaceSavedVariablesFile(folder.uri.fsPath, previousBytes, encoder.encode(result.text));
+        // Checked again by the writer before the backup and right before the rename,
+        // so an edit made while the files are written is not lost.
+        const beforeReplace = async () => {
+            if (document.isDirty || document.version !== version) {
+                throw new Error("The generated editor file changed during synchronization.");
+            }
+        };
+        await replaceSavedVariablesFile(folder.uri.fsPath, previousBytes, encoder.encode(result.text), { beforeReplace });
     }
     output.appendLine(folder.name + ": " + result.names.length + " globals from " + manifest.path.split("/").pop());
     if (result.conditional) output.appendLine("Conditional declarations awaiting client selection: " + result.conditional);
