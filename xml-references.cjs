@@ -40,30 +40,60 @@ function truncate(result, message) {
     result.notes.push(message);
 }
 
-// Counts lines, and lines that can become file entries, without building anything per line.
-// Only a # in the first column starts a comment or metadata; an indented # line is a file name.
-function tocShape(text) {
+// Counts lines without building anything per line, so the line limit applies before the text is split.
+function countLines(text) {
     let lines = 1;
-    let entries = 0;
-    let column = 0;
-    let counted = false;
     for (let index = 0; index < text.length; index++) {
         const code = text.charCodeAt(index);
         if (code === 10 || code === 13) {
             if (code === 13 && text.charCodeAt(index + 1) === 10) index++;
             ++lines;
-            column = 0;
-            counted = false;
+        }
+    }
+    return lines;
+}
+
+const tocDirective = /^##\s*([Xx]-[A-Za-z0-9_][A-Za-z0-9_.-]*|[A-Za-z_][A-Za-z0-9_-]*)(\s*(?:\[[^\]]+\]\s*)*):(.*)$/;
+const tocListFields = new Set(["interface", "optionaldeps", "dependencies", "requireddeps", "x-embeds"]);
+
+function countCommas(text) {
+    let count = 0;
+    for (let index = text.indexOf(","); index !== -1; index = text.indexOf(",", index + 1)) count++;
+    return count;
+}
+
+// An upper bound on the SDK's diagnostics, file entries and SavedVariables declarations for a TOC, so the
+// parser-output limit applies before parseToc builds them. It follows the SDK's TOC parser line by line:
+// the client reads 1024 characters of a line, a line over that gets a warning, a ## line without a valid
+// directive or with an unknown annotation gets an error, list fields get a warning per empty item, each
+// SavedVariables item can give a declaration and two warnings, and a file line gives an entry and maybe
+// a leading-whitespace warning. Comments and other directives give nothing.
+function estimateTocItems(text) {
+    let items = 0;
+    let first = true;
+    for (const original of text.split(/\r\n|\n|\r/)) {
+        if (original.length > 1024) items++;
+        // Like the SDK, only the first line drops a byte-order mark; on later lines it is leading whitespace.
+        const line = first ? original.slice(0, 1024).replace(/^\uFEFF/, "") : original.slice(0, 1024);
+        first = false;
+        if (!line.trim() || /^#{2,}\s*$/.test(line)) continue;
+        if (line.startsWith("##")) {
+            const match = tocDirective.exec(line);
+            if (!match) {
+                items++;
+                continue;
+            }
+            if (match[2].includes("[")) items++;
+            const key = match[1].toLowerCase();
+            const cells = countCommas(match[3]) + 1;
+            if (key === "savedvariables" || key === "savedvariablespercharacter") items += 3 * cells;
+            else if (tocListFields.has(key) || key.startsWith("dep")) items += cells;
             continue;
         }
-        if (column === 0 && code === 35) counted = true;
-        if (!counted && code !== 32 && code !== 9) {
-            ++entries;
-            counted = true;
-        }
-        ++column;
+        if (line.startsWith("#")) continue;
+        items += /^\s/.test(line) ? 2 : 1;
     }
-    return { lines, entries };
+    return items;
 }
 
 function relativeParts(value) {
@@ -211,13 +241,12 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     const text = await readText(manifest.file, manifestFile);
     if (text === undefined) return unreadManifest();
     // Bound the parser's input before it runs, because it builds its whole output at once.
-    const shape = tocShape(text);
-    if (shape.lines > limits.maxTocLines) {
+    if (countLines(text) > limits.maxTocLines) {
         truncate(result, "Reference check stopped because " + manifestName + " has more than " +
             limits.maxTocLines + " lines.");
         return unreadManifest();
     }
-    if (shape.entries > limits.maxParserItems) {
+    if (estimateTocItems(text) > limits.maxParserItems) {
         truncate(result, "Reference check stopped because parser output exceeded " + limits.maxParserItems + " items.");
         return unreadManifest();
     }
@@ -370,4 +399,4 @@ async function findFileReferenceProblems(directory, manifestName, sdk, report = 
     };
 }
 
-module.exports = { defaultSecurityLimits, findFileReferenceProblems, inspectAddonSources };
+module.exports = { defaultSecurityLimits, estimateTocItems, findFileReferenceProblems, inspectAddonSources };
