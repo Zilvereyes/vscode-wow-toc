@@ -5,7 +5,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { Script } = require("node:vm");
 const { normalizeTocSelection } = require("../toc-client.cjs");
-const { findFileReferenceProblems, inspectAddonSources } = require("../xml-references.cjs");
+const { defaultSecurityLimits, findFileReferenceProblems, inspectAddonSources } = require("../xml-references.cjs");
 const sdk = require("../dist/sdk.cjs");
 
 test("extension entry point has valid syntax", async () => {
@@ -211,10 +211,12 @@ test("keeps denied references unverifiable and skips unknown client conditions",
 test("bounds automatic diagnostic traversal", async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-diagnostic-limit-"));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
-    const entries = Array.from({ length: 10001 }, (_, index) => " Missing" + index + ".lua");
+    const entries = Array.from({ length: 10001 }, (_, index) => "Missing" + index + ".lua");
     await fs.writeFile(path.join(root, "Demo.toc"), entries.join("\n"));
 
-    const result = await inspectAddonSources(root, "Demo.toc", sdk, {}, { repeatIncludes: false });
+    // The SDK output limit would stop first. This test is about the file reference limit.
+    const result = await inspectAddonSources(root, "Demo.toc", sdk, {},
+        { repeatIncludes: false, limits: { maxParserItems: 20000 } });
     assert.equal(result.files.length, 10000);
     assert.equal(result.truncated, true);
     assert.deepEqual(result.notes, ["Reference check stopped after 10000 file references."]);
@@ -335,4 +337,78 @@ test("bounds XML files, depth, bytes, and cancelled scans", async t => {
     const cancelled = await findFileReferenceProblems(root, "Demo.toc", sdk, undefined, {},
         { isCancelled: () => true });
     assert.deepEqual(cancelled, { missingByFile: [], parserErrors: [], cancelled: true });
+});
+
+test("bounds elapsed time and SDK output", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-output-limits-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const namespace = ' xmlns="http://www.blizzard.com/wow/ui/"';
+    await fs.writeFile(path.join(root, "Demo.toc"), "## SavedVariables: DemoDB\nRoot.xml\nCore.lua\n");
+    await fs.writeFile(path.join(root, "Root.xml"), "<Ui" + namespace + '>\n  <Script file="A.lua"/>\n  <Script file="B.lua"/>\n</Ui>\n');
+
+    const timed = await inspectAddonSources(root, "Demo.toc", sdk, {}, { limits: { maxElapsedMs: 0 } });
+    assert.deepEqual(timed.files, []);
+    assert.equal(timed.truncationMessage, "Reference check stopped after the 0 ms time limit.");
+
+    // The TOC yields two file entries and one SavedVariables declaration.
+    const tocBound = await inspectAddonSources(root, "Demo.toc", sdk, {}, { limits: { maxParserItems: 2 } });
+    assert.deepEqual(tocBound.files, []);
+    assert.equal(tocBound.truncationMessage, "Reference check stopped because parser output exceeded 2 items.");
+
+    const xmlBound = await inspectAddonSources(root, "Demo.toc", sdk, {}, { limits: { maxParserItems: 4 } });
+    assert.deepEqual(xmlBound.files.map(item => [item.target.value, item.status]), [["Root.xml", "found"]]);
+    assert.equal(xmlBound.truncationMessage, "Reference check stopped because parser output exceeded 4 items.");
+
+    const notes = [];
+    const problems = await findFileReferenceProblems(root, "Demo.toc", sdk, note => notes.push(note), {},
+        { limits: { maxParserItems: 2 } });
+    assert.equal(problems.truncationMessage, "Reference check stopped because parser output exceeded 2 items.");
+    assert.deepEqual(notes, [problems.truncationMessage]);
+});
+
+test("default limits are four times the largest measured add-on", () => {
+    // Largest values measured across 263 TOC files of real Classic Era add-ons.
+    const measured = { maxFileBytes: 13148506, maxTotalBytes: 13148506, maxXmlFiles: 100, maxReferences: 501,
+        maxDepth: 4, maxParserItems: 517, maxElapsedMs: 835, maxTocLines: 94230 };
+    for (const [name, value] of Object.entries(measured)) {
+        assert.ok(defaultSecurityLimits[name] >= 4 * value, name + " is below four times " + value);
+    }
+    assert.ok(Object.isFrozen(defaultSecurityLimits));
+});
+
+test("bounds TOC lines and file entries before the SDK parses them", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-shape-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    // An indented # line is a file name to the SDK, so it counts as an entry. Blank lines do not.
+    await fs.writeFile(path.join(root, "Demo.toc"), "## Title: Demo\r\n# Comment\r\n  \r\nA.lua\r\n  # Indented.lua\n");
+    let parsed = 0;
+    const counting = { ...sdk, parseToc: (...args) => (++parsed, sdk.parseToc(...args)) };
+
+    const lineBound = await inspectAddonSources(root, "Demo.toc", counting, {}, { limits: { maxTocLines: 5 } });
+    assert.deepEqual(lineBound.files, []);
+    assert.equal(lineBound.truncationMessage, "Reference check stopped because Demo.toc has more than 5 lines.");
+
+    const entryBound = await inspectAddonSources(root, "Demo.toc", counting, {}, { limits: { maxParserItems: 1 } });
+    assert.deepEqual(entryBound.files, []);
+    assert.equal(entryBound.truncationMessage, "Reference check stopped because parser output exceeded 1 items.");
+    assert.equal(parsed, 0);
+
+    const exact = await inspectAddonSources(root, "Demo.toc", counting, {}, { limits: { maxTocLines: 6, maxParserItems: 3 } });
+    assert.equal(exact.truncationMessage, undefined);
+    assert.equal(parsed, 1);
+    const twoEntries = await inspectAddonSources(root, "Demo.toc", counting, {}, { limits: { maxParserItems: 1 } });
+    assert.equal(twoEntries.truncationMessage, "Reference check stopped because parser output exceeded 1 items.");
+    assert.equal(parsed, 1);
+});
+
+test("checks a TOC larger than the earlier 8 MiB per-file limit", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-large-toc-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const filler = "# " + "x".repeat(1021) + "\n";
+    const text = filler.repeat(9 * 1024) + "Missing.lua\n";
+    assert.ok(Buffer.byteLength(text) > 9 * 1024 * 1024);
+    await fs.writeFile(path.join(root, "Demo.toc"), text);
+    const result = await inspectAddonSources(root, "Demo.toc", sdk);
+    assert.equal(result.truncated, undefined);
+    assert.deepEqual(result.files.map(item => [item.target.value, item.status]), [["Missing.lua", "missing"]]);
 });

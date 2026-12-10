@@ -13,13 +13,20 @@ const policy = {
     handlerElements: [],
 };
 const decoder = new TextDecoder("utf-8", { fatal: true });
+// This file is shared with wow-addon-dev. Each limit is at least four times the largest value measured
+// on real add-ons; the largest single file was a 13 MB TOC.
 const defaultSecurityLimits = Object.freeze({
     maxReferences: 10000,
     maxXmlFiles: 1000,
     maxDepth: 100,
-    maxFileBytes: 8 * 1024 * 1024,
-    maxTotalBytes: 64 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    maxTotalBytes: 128 * 1024 * 1024,
     maxDiagnostics: 1000,
+    // TOC file entries, SavedVariables declarations and diagnostics, plus parsed XML references.
+    maxParserItems: 10000,
+    maxElapsedMs: 10000,
+    // The SDK's TOC parser has no limits of its own, and its memory grows with the number of lines.
+    maxTocLines: 400000,
 });
 
 function securityLimits(overrides = {}) {
@@ -31,6 +38,32 @@ function truncate(result, message) {
     result.truncated = true;
     result.truncationMessage = message;
     result.notes.push(message);
+}
+
+// Counts lines, and lines that can become file entries, without building anything per line.
+// Only a # in the first column starts a comment or metadata; an indented # line is a file name.
+function tocShape(text) {
+    let lines = 1;
+    let entries = 0;
+    let column = 0;
+    let counted = false;
+    for (let index = 0; index < text.length; index++) {
+        const code = text.charCodeAt(index);
+        if (code === 10 || code === 13) {
+            if (code === 13 && text.charCodeAt(index + 1) === 10) index++;
+            ++lines;
+            column = 0;
+            counted = false;
+            continue;
+        }
+        if (column === 0 && code === 35) counted = true;
+        if (!counted && code !== 32 && code !== 9) {
+            ++entries;
+            counted = true;
+        }
+        ++column;
+    }
+    return { lines, entries };
 }
 
 function relativeParts(value) {
@@ -94,12 +127,27 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     }
     if (manifest.status !== "found") return result;
 
+    const started = Date.now();
     let totalBytes = 0;
+    let parserItems = 0;
 
     function continueScan() {
         checkCancellation(signal);
         if (!result.cancelled && isCancelled()) result.cancelled = true;
+        if (!result.cancelled && Date.now() - started >= limits.maxElapsedMs) {
+            truncate(result, "Reference check stopped after the " + limits.maxElapsedMs + " ms time limit.");
+        }
         return !result.cancelled && !result.truncated;
+    }
+
+    function countParserItems(count) {
+        if (count > limits.maxParserItems - parserItems) {
+            truncate(result, "Reference check stopped because parser output exceeded " +
+                limits.maxParserItems + " items.");
+            return false;
+        }
+        parserItems += count;
+        return true;
     }
 
     async function readText(physicalFile, displayFile) {
@@ -156,8 +204,21 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     const manifestFile = path.join(directory, manifestName);
     const text = await readText(manifest.file, manifestFile);
     if (text === undefined) return result;
+    // Bound the parser's input before it runs, because it builds its whole output at once.
+    const shape = tocShape(text);
+    if (shape.lines > limits.maxTocLines) {
+        truncate(result, "Reference check stopped because " + manifestName + " has more than " +
+            limits.maxTocLines + " lines.");
+        return result;
+    }
+    if (shape.entries > limits.maxParserItems) {
+        truncate(result, "Reference check stopped because parser output exceeded " + limits.maxParserItems + " items.");
+        return result;
+    }
     const parsed = sdk.parseToc(text, manifestFile);
     if (!continueScan()) return result;
+    if (!countParserItems(parsed.diagnostics.length + parsed.metadata.fileEntries.length +
+        parsed.metadata.savedVariableDeclarations.length)) return result;
     result.parserErrors = parsed.diagnostics.filter(issue => issue.severity === "error");
     if (result.parserErrors.length) {
         result.manifestStatus = "invalid";
@@ -198,6 +259,7 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
                 limits.maxReferences + " parsed XML references.");
             return undefined;
         }
+        if (references && !countParserItems(references.length)) return undefined;
         parsedXmlReferences += references?.length ?? 0;
         xmlCache.set(identity, references);
         return references;
@@ -302,4 +364,4 @@ async function findFileReferenceProblems(directory, manifestName, sdk, report = 
     };
 }
 
-module.exports = { findFileReferenceProblems, inspectAddonSources };
+module.exports = { defaultSecurityLimits, findFileReferenceProblems, inspectAddonSources };
