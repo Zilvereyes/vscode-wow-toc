@@ -13,13 +13,18 @@ const policy = {
     handlerElements: [],
 };
 const decoder = new TextDecoder("utf-8", { fatal: true });
+// This file is shared with wow-addon-dev. Each limit is at least four times the largest value measured
+// on real add-ons; the largest single file was a 13 MB TOC.
 const defaultSecurityLimits = Object.freeze({
     maxReferences: 10000,
     maxXmlFiles: 1000,
     maxDepth: 100,
-    maxFileBytes: 8 * 1024 * 1024,
-    maxTotalBytes: 64 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    maxTotalBytes: 128 * 1024 * 1024,
     maxDiagnostics: 1000,
+    // TOC file entries, SavedVariables declarations and diagnostics, plus parsed XML references.
+    maxParserItems: 10000,
+    maxElapsedMs: 10000,
 });
 
 function securityLimits(overrides = {}) {
@@ -94,12 +99,27 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     }
     if (manifest.status !== "found") return result;
 
+    const started = Date.now();
     let totalBytes = 0;
+    let parserItems = 0;
 
     function continueScan() {
         checkCancellation(signal);
         if (!result.cancelled && isCancelled()) result.cancelled = true;
+        if (!result.cancelled && Date.now() - started >= limits.maxElapsedMs) {
+            truncate(result, "Reference check stopped after the " + limits.maxElapsedMs + " ms time limit.");
+        }
         return !result.cancelled && !result.truncated;
+    }
+
+    function countParserItems(count) {
+        if (count > limits.maxParserItems - parserItems) {
+            truncate(result, "Reference check stopped because parser output exceeded " +
+                limits.maxParserItems + " items.");
+            return false;
+        }
+        parserItems += count;
+        return true;
     }
 
     async function readText(physicalFile, displayFile) {
@@ -158,6 +178,8 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     if (text === undefined) return result;
     const parsed = sdk.parseToc(text, manifestFile);
     if (!continueScan()) return result;
+    if (!countParserItems(parsed.diagnostics.length + parsed.metadata.fileEntries.length +
+        parsed.metadata.savedVariableDeclarations.length)) return result;
     result.parserErrors = parsed.diagnostics.filter(issue => issue.severity === "error");
     if (result.parserErrors.length) {
         result.manifestStatus = "invalid";
@@ -198,6 +220,7 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
                 limits.maxReferences + " parsed XML references.");
             return undefined;
         }
+        if (references && !countParserItems(references.length)) return undefined;
         parsedXmlReferences += references?.length ?? 0;
         xmlCache.set(identity, references);
         return references;
@@ -302,4 +325,4 @@ async function findFileReferenceProblems(directory, manifestName, sdk, report = 
     };
 }
 
-module.exports = { findFileReferenceProblems, inspectAddonSources };
+module.exports = { defaultSecurityLimits, findFileReferenceProblems, inspectAddonSources };
