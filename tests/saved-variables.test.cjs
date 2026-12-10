@@ -188,3 +188,31 @@ test("beforeReplace runs before the backup and right before the rename, and can 
     assert.equal(calls, 2);
     assert.deepEqual((await readSavedVariablesFile(root)).bytes, second);
 });
+
+test("the last beforeReplace check is the final step before the rename", async t => {
+    const { root } = await workspace(t);
+    const first = Buffer.from(generatedHeader + "First = nil\n");
+    await replaceSavedVariablesFile(root, undefined, first);
+    // Record every file-system call, so nothing may wait between the editor check and the rename.
+    const log = [];
+    const originals = {};
+    for (const name of ["lstat", "realpath", "open", "mkdir", "rename", "unlink"]) {
+        originals[name] = fs[name];
+        fs[name] = (...args) => {
+            log.push(name);
+            return originals[name](...args);
+        };
+    }
+    let calls = 0;
+    try {
+        await replaceSavedVariablesFile(root, first, Buffer.from(generatedHeader + "Second = nil\n"), {
+            beforeReplace: async () => {
+                if (++calls === 2) log.push("check");
+            },
+        });
+    } finally {
+        Object.assign(fs, originals);
+    }
+    assert.equal(calls, 2);
+    assert.equal(log[log.indexOf("check") + 1], "rename");
+});

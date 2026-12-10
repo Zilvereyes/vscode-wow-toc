@@ -203,10 +203,11 @@ async function replaceSavedVariablesFile(rootPath, expectedBytes, replacementByt
     const staged = path.join(stagedLayout.library, "." + filename + "." + randomUUID() + ".tmp");
     try {
         await writeExclusive(rootPath, stagedLayout, staged, replacementBytes, mode);
-        await beforeReplace?.();
         const finalLayout = await refreshedLayout(rootPath, initial.root);
         await expectedTarget(finalLayout, expectedBytes);
         if (finalLayout.library !== stagedLayout.library) throw changedFile();
+        // Last, so an edit made while the checks above wait on the file system is still caught.
+        await beforeReplace?.();
         // Renaming a same-directory staged file replaces the final entry instead of following it.
         await fs.rename(staged, finalLayout.target);
         const completed = await readTarget(finalLayout);
