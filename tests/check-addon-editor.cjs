@@ -83,7 +83,7 @@ exports.run = async () => {
         await setClient("retail\n  1. forged.lua  [TOC Lua, found]");
         await setLocale("enUS\u2028forged locale");
         const invalid = await reportFrom(report);
-        assert.match(invalid.getText(), /Client +invalid/);
+        await waitFor(() => /Client +invalid/.test(invalid.getText()), "invalid settings report refresh");
         assert.match(invalid.getText(), /Locale +invalid/);
         assert.doesNotMatch(invalid.getText(), /forged/);
         await setClient("classic-era");

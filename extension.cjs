@@ -226,7 +226,13 @@ function activate(context) {
                 event.affectsConfiguration(xmlClient) || event.affectsConfiguration(xmlLocale)) rebuild();
         }),
         { dispose: disposeWatchers });
-    registerAddonCheck(context, { setting, xmlSetting, xmlClient, xmlLocale, selectedManifest });
+    registerAddonCheck(context, {
+        command: "zilvereyes.wowToc.checkAddon",
+        scheme: "wow-toc-report",
+        outputName: "WoW TOC Check AddOn",
+        readSetting: (uri, name) => vscode.workspace.getConfiguration(undefined, uri).get(name),
+        setting, xmlSetting, xmlClient, xmlLocale, selectedManifest,
+    });
     rebuild();
 }
 
