@@ -5,6 +5,14 @@
 
 This World of Warcraft addon developer toolset for VS Code includes a .toc file grammar and colorization.
 
+## Install
+
+Install **Zilvereyes WoW TOC** (`Zilvereyes.wow-addon-toc`) from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Zilvereyes.wow-addon-toc).
+
+Each version is also on the [GitHub releases](https://github.com/Zilvereyes/vscode-wow-toc/releases) page. Download the `.vsix` file and run **Extensions: Install from VSIX...** in VS Code. `SHA256SUMS.txt` has its checksum, and `build-provenance.json` records the commit and SDK revision it was built from.
+
+Version 0.6.1 from a GitHub VSIX had the ID `zilvereyes.vscode-wow-toc`. Uninstall it before installing a newer version, so both do not highlight TOC files.
+
 ## Features
 
 * `.toc` file colorization
