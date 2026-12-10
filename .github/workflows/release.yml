@@ -7,11 +7,12 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.vsix.outputs.sha256 }}
 
     steps:
       - uses: actions/checkout@v7
@@ -39,12 +40,42 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build:sdk -- .ci/wow-addon-sdk
       - name: Package and verify the VSIX
+        id: vsix
         run: |
           artifact="$RUNNER_TEMP/wow-toc.vsix"
           npm run package:vsix -- --out "$artifact"
           unzip -p "$artifact" extension/dist/sdk.cjs | cmp - dist/sdk.cjs
           unzip -p "$artifact" extension/dist/SDK-LICENSE.txt | cmp - dist/SDK-LICENSE.txt
           unzip -p "$artifact" extension/check-addon.cjs | cmp - check-addon.cjs
-      # Trusted publishing: the Zilvereyes publisher has a policy for this repository and release.yml.
+          echo "sha256=$(sha256sum "$artifact" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wow-toc-vsix
+          path: ${{ runner.temp }}/wow-toc.vsix
+          if-no-files-found: error
+          retention-days: 1
+
+  # Only this job can request an OIDC token. It runs no build code, only the
+  # pinned vsce on the VSIX that the release job built and verified. The
+  # Zilvereyes Marketplace publisher trusts this repository and release.yml.
+  publish:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: wow-toc-vsix
+          path: ${{ runner.temp }}/vsix
+      - name: Check the VSIX checksum
+        env:
+          EXPECTED: ${{ needs.release.outputs.sha256 }}
+        run: echo "$EXPECTED  $RUNNER_TEMP/vsix/wow-toc.vsix" | sha256sum -c -
       - name: Publish verified VSIX
-        run: npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce publish --oidc --packagePath "$RUNNER_TEMP/wow-toc.vsix"
+        run: npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce publish --oidc --packagePath "$RUNNER_TEMP/vsix/wow-toc.vsix"
