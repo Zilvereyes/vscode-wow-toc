@@ -9,9 +9,9 @@ This World of Warcraft addon developer toolset for VS Code includes a .toc file 
 
 Install **Zilvereyes WoW TOC** (`Zilvereyes.wow-addon-toc`) from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Zilvereyes.wow-addon-toc).
 
-Each version is also on the [GitHub releases](https://github.com/Zilvereyes/vscode-wow-toc/releases) page. Download the `.vsix` file and run **Extensions: Install from VSIX...** in VS Code. `SHA256SUMS.txt` has its checksum, and `build-provenance.json` records the commit and SDK revision it was built from.
+Each version is also on the [GitHub releases](https://github.com/Zilvereyes/vscode-wow-toc/releases) page. Download the `.vsix` file and run **Extensions: Install from VSIX...** in VS Code. From 0.6.1, `SHA256SUMS.txt` has the checksum and `build-provenance.json` records the commit and SDK revision. Older releases have a `.vsix.sha256` file instead.
 
-Version 0.6.1 from a GitHub VSIX had the ID `zilvereyes.vscode-wow-toc`. Uninstall it before installing a newer version, so both do not highlight TOC files.
+Versions up to 0.6.1 from a GitHub VSIX had the ID `zilvereyes.vscode-wow-toc`. Uninstall such a version before installing 0.7.0 or later, so both do not highlight TOC files.
 
 ## Features
 
