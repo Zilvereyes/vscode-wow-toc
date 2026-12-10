@@ -118,6 +118,22 @@ test("traverses a hard-linked XML file again from another folder", async t => {
     }
 });
 
+test("expands aliases of one XML file once, so work grows linearly", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-alias-fanout-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const names = Array.from({ length: 40 }, (_, index) => "A" + index + ".xml");
+    await fs.writeFile(path.join(root, "A0.xml"), '<Ui xmlns="http://www.blizzard.com/wow/ui/">'
+        + names.map(name => '<Include file="' + name + '"/>').join("") + "</Ui>");
+    for (const name of names.slice(1)) await fs.link(path.join(root, "A0.xml"), path.join(root, name));
+    await fs.writeFile(path.join(root, "Demo.toc"), "A0.xml\n");
+
+    // With path identities every alias was expanded again: 1,601 rows for 40 aliases.
+    const result = await inspectAddonSources(root, "Demo.toc", sdk, {}, { repeatIncludes: false });
+    assert.equal(result.truncated, undefined);
+    assert.equal(result.files.length, 41);
+    assert.ok(result.files.slice(1).every(row => row.status === "cycle"));
+});
+
 test("uses physical XML identities for aliases in diagnostic traversal", async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-physical-identity-"));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
