@@ -56,7 +56,7 @@ exports.run = async () => {
     const conditional = vscode.Uri.file(path.join(root, "PilotConditional.xml"));
     await fs.writeFile(conditional.fsPath,
         '<Ui xmlns="http://www.blizzard.com/wow/ui/"><Include file="OtherMissing.xml"/></Ui>');
-    await fs.writeFile(manifest, toc + "\r\nPilotConditional.xml [AllowLoadGameType vanilla]\r\n");
+    await fs.writeFile(manifest, toc + "\r\nPilotConditional.xml [AllowLoadGameType unknown-future]\r\n");
 
     const lineEnding = original.includes("\r\n") ? "\r\n" : "\n";
     const closing = original.lastIndexOf("</Ui>");
@@ -80,6 +80,12 @@ exports.run = async () => {
         assert.equal(diagnostic.message, message);
         assert.equal(diagnostic.severity, vscode.DiagnosticSeverity.Warning);
         assert.equal(document.getText(diagnostic.range), rawValue);
+        const sourceOffset = closing + extras.indexOf(rawValue);
+        assert.notEqual(extras.indexOf(rawValue), -1, "Expected target in astral-Unicode fixture text");
+        assert.deepEqual(diagnostic.range, new vscode.Range(
+            document.positionAt(sourceOffset),
+            document.positionAt(sourceOffset + rawValue.length),
+        ), "Diagnostic range must match the source UTF-16 offsets after the astral character");
     }
     assert.deepEqual(warningList(conditional), []);
     editor = await vscode.window.showTextDocument(document);
