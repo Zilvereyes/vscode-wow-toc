@@ -38,8 +38,12 @@ test("valid and invalid metadata use separate markers", () => {
     expectScope("## RequiredDeps: Core", "RequiredDeps", "entity.name.tag.toc");
     expectScope("## Secure: 1", "Secure", "entity.name.tag.restricted.toc");
     expectScope("## NotAField: example", "##", "invalid.illegal.metadata-marker.toc");
-    expectScope("## Husk at jeg skal være rød!", "##", "invalid.illegal.metadata-marker.toc");
-    expectScope("## Husk at jeg skal være rød!", "Husk", "invalid.illegal.metadata.toc");
+    // SDK 1.0: a ## line without a colon is a comment unless it names a TOC field or has [ or ].
+    expectScope("## Husk at jeg skal være rød!", "Husk", "comment.line.number-sign.toc");
+    expectScope("## Core ##", "Core", "comment.line.number-sign.toc");
+    expectScope("## SavedVariables MyDB", "##", "invalid.illegal.metadata-marker.toc");
+    expectScope("## SavedVariables MyDB", "MyDB", "invalid.illegal.metadata.toc");
+    expectScope("## Title [Game] Core", "Core", "invalid.illegal.metadata.toc");
     expectScope("# Normal comment", "#", "comment.line.number-sign.toc");
 });
 
@@ -129,3 +133,18 @@ test("theme contributes the recovered TOC palette to emitted scopes", () => {
     }
 });
 
+test("a ## line is red exactly when the SDK reports TOC0001", () => {
+    const sdk = require("../dist/sdk.cjs");
+    const lines = [
+        "## Core ##", "## Husk at jeg skal være rød!", "##", "## ", "## Options", "## X Section",
+        "## SavedVariables MyDB", "##SavedVariablesPerCharacter MyCharDB", "##notes-deDE Hallo",
+        "## Title [Game] Core", "## Core ]", "## X-Website example.com", "## SavedVariablesX MyDB",
+        "## Interface 11508", "## LoadOnDemand 1", "## AllowLoadGameType vanilla", "## Interface: 11508",
+    ];
+    for (const line of lines) {
+        const reported = sdk.parseToc(line + "\n", "Check.toc").diagnostics.some(d => d.code === "TOC0001");
+        const { tokens } = grammar.tokenizeLine(line, INITIAL);
+        const red = tokens.some(t => t.scopes.at(-1) === "invalid.illegal.metadata-marker.toc");
+        assert.equal(red, reported, line);
+    }
+});
