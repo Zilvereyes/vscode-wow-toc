@@ -111,11 +111,11 @@
     }
   },
   "bugs": {
-    "url": "https://github.com/Zilvereyes/vscode-wow-toc/issues"
+    "url": "https://github.com/Zilvereyes/vscode-wow-addon-toc/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Zilvereyes/vscode-wow-toc.git"
+    "url": "https://github.com/Zilvereyes/vscode-wow-addon-toc.git"
   },
   "scripts": {
     "test": "node --test tests/grammar.test.cjs tests/saved-variables.test.cjs tests/theme.test.cjs tests/file-references.test.cjs",

@@ -1,4 +1,4 @@
-# vscode-wow-toc for VS Code
+# vscode-wow-addon-toc for VS Code
 
 [![The MIT License](https://img.shields.io/badge/license-MIT-orange.svg?style=flat-square)](http://opensource.org/licenses/MIT)
 [![GitHub](https://img.shields.io/github/release/Stanzilla/vscode-wow-toc.svg?style=flat-square)](https://github.com/Stanzilla/vscode-wow-toc/releases)
@@ -9,9 +9,17 @@ This World of Warcraft addon developer toolset for VS Code includes a .toc file 
 
 Install **Zilvereyes WoW TOC** (`Zilvereyes.wow-addon-toc`) from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Zilvereyes.wow-addon-toc).
 
-Each version is also on the [GitHub releases](https://github.com/Zilvereyes/vscode-wow-toc/releases) page. Download the `.vsix` file and run **Extensions: Install from VSIX...** in VS Code. From 0.6.1, `SHA256SUMS.txt` has the checksum and `build-provenance.json` records the commit and SDK revision. Older releases have a `.vsix.sha256` file instead.
+Each version is also on the [GitHub releases](https://github.com/Zilvereyes/vscode-wow-addon-toc/releases) page. Download the `.vsix` file and run **Extensions: Install from VSIX...** in VS Code. From 0.6.1, `SHA256SUMS.txt` has the checksum and `build-provenance.json` records the commit and SDK revision. Older releases have a `.vsix.sha256` file instead.
 
 Versions up to 0.6.1 from a GitHub VSIX had the ID `zilvereyes.vscode-wow-toc`. Uninstall such a version before installing 0.7.0 or later, so both do not highlight TOC files.
+
+## Relationship to wow-addon-dev
+
+This extension is public and works on its own. It has the TOC language, grammar and theme, snippets, **Check AddOn**, TOC and XML file reference warnings, and SavedVariables for LuaLS.
+
+[Zilvereyes WoW AddOn Development Preview](https://marketplace.visualstudio.com/items?itemName=Zilvereyes.wow-addon-dev) (`Zilvereyes.wow-addon-dev`) is a separate extension. It has everything above, plus WoW API libraries for LuaLS and optional local Ollama completion, and it also works on its own. Neither extension depends on the other, so you need only one of them.
+
+This repository is the source of the code the two extensions share: the grammar, theme and snippets, and the TOC, XML and SavedVariables code. A change to that code is made here first. wow-addon-dev is moving to copying it from a pinned commit of this repository, with a CI check that its copy matches that commit.
 
 ## Features
 
