@@ -54,6 +54,8 @@ async function lookup(root, value, relativeDirectory = ".", signal) {
     // References are relative to the XML file. Recheck the entire path from the add-on root.
     const segments = [...relativeDirectory.split(path.sep).filter(part => part !== "."), ...parts];
     let current = root;
+    // The physical folder decides how the file's own relative references resolve.
+    let folder = "root";
     for (const [index, part] of segments.entries()) {
         checkCancellation(signal);
         current = path.join(current, part);
@@ -69,10 +71,11 @@ async function lookup(root, value, relativeDirectory = ".", signal) {
         if (index === segments.length - 1) {
             // Device and inode collapse path aliases to one physical-file identity on every platform.
             return item.isFile()
-                ? { status: "found", file: current, identity: item.dev.toString() + ":" + item.ino.toString() }
+                ? { status: "found", file: current, identity: item.dev.toString() + ":" + item.ino.toString(), folder }
                 : { status: "unverifiable" };
         }
         if (!item.isDirectory()) return { status: "unverifiable" };
+        folder = item.dev.toString() + ":" + item.ino.toString();
     }
 }
 
@@ -223,7 +226,9 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
             result.files.push(row);
             return;
         }
-        const identity = resolved.identity;
+        // Aliases in one folder are one file. The same file in another folder resolves its references
+        // differently, so it is traversed again. The parsed references are cached per physical file.
+        const identity = resolved.identity + "@" + resolved.folder;
         if (ancestors.has(identity)) {
             row.status = "cycle";
             result.files.push(row);
@@ -233,7 +238,7 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
             result.files.push(row);
             return;
         }
-        if (!xmlCache.has(identity) && xmlCache.size >= limits.maxXmlFiles) {
+        if (!xmlCache.has(resolved.identity) && xmlCache.size >= limits.maxXmlFiles) {
             truncate(result, "Reference check stopped after " + limits.maxXmlFiles + " unique XML files.");
             return;
         }
@@ -241,7 +246,7 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
         expandedXml.add(identity);
         ancestors.add(identity);
         try {
-            const references = await readXml(identity, resolved.file, file);
+            const references = await readXml(resolved.identity, resolved.file, file);
             if (!continueScan()) return;
             if (!references) {
                 row.status = "incomplete";
@@ -249,7 +254,9 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
             }
             for (const reference of references) {
                 if (!continueScan()) break;
-                await visit(reference.kind, reference.target, path.dirname(relativeFile), depth + 1);
+                // The cache may hold the references of another alias. Report them under this one.
+                const source = { ...reference.target.source, file };
+                await visit(reference.kind, { ...reference.target, source }, path.dirname(relativeFile), depth + 1);
             }
         } finally {
             ancestors.delete(identity);
