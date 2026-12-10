@@ -78,4 +78,7 @@ jobs:
           EXPECTED: ${{ needs.release.outputs.sha256 }}
         run: echo "$EXPECTED  $RUNNER_TEMP/vsix/wow-toc.vsix" | sha256sum -c -
       - name: Publish verified VSIX
+        env:
+          # npm exec installs vsce here. No install script may run with the OIDC permission.
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"
         run: npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce publish --oidc --packagePath "$RUNNER_TEMP/vsix/wow-toc.vsix"
