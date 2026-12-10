@@ -2,7 +2,7 @@
   "name": "wow-addon-toc",
   "displayName": "Zilvereyes WoW TOC",
   "description": "WoW TOC grammar, editor theme, LuaLS SavedVariables sync, file reference warnings and an add-on report",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "icon": "images/wow-icon.png",
   "publisher": "Zilvereyes",
   "license": "MIT",
