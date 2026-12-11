@@ -11,6 +11,12 @@ const gameTypes = new Set([...clients.values()].flat().map(value => value.toLowe
 const localePattern = /^[a-z]{2}[A-Z]{2}$/;
 const gameDirectives = new Set(["allowloadgametype", "excludeloadgametype"]);
 
+// The TOC name suffixes a client looks for, most specific first: Game, then Family.
+function clientTocSuffixes(client) {
+    const [family, game] = clients.get(normalizeTocSelection({ client }).client) ?? [];
+    return family ? [game, family] : [];
+}
+
 function normalizeTocSelection({ client, textLocale } = {}) {
     const validClient = typeof client === "string" && clients.has(client);
     const validTextLocale = typeof textLocale === "string" && localePattern.test(textLocale);
@@ -75,4 +81,4 @@ function selectTocFileEntries({ metadata, entries }, settings) {
     return selected;
 }
 
-module.exports = { normalizeTocSelection, selectTocFileEntries };
+module.exports = { clientTocSuffixes, normalizeTocSelection, selectTocFileEntries };
