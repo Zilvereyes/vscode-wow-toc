@@ -590,4 +590,10 @@ test("stops comparing upper/lower case after the folder-name budget and says so"
     assert.deepEqual(result.files.map(row => [row.target.value, row.status]),
         [["core.lua", "wrong-case"], ["Big\\file3.lua", caseSensitive ? "missing" : "found"]]);
     assert.deepEqual(result.notes, ["Upper/lower case is not compared in folders read after 10 names."]);
+
+    // The root folder's three names use the whole budget, so Big is not read and the note still appears.
+    const exact = await inspectAddonSources(root, "Demo.toc", sdk, {}, { limits: { maxListedNames: 3 } });
+    assert.deepEqual(exact.files.map(row => [row.target.value, row.status]),
+        [["core.lua", "wrong-case"], ["Big\\file3.lua", caseSensitive ? "missing" : "found"]]);
+    assert.deepEqual(exact.notes, ["Upper/lower case is not compared in folders read after 3 names."]);
 });

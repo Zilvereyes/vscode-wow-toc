@@ -118,7 +118,10 @@ const foldCase = name => name.replace(/[A-Z]/g, letter => letter.toLowerCase());
 
 // Reads one folder within the check's budget of names. Undefined leaves the file system's own lookup to decide.
 async function readNames(directory, listings) {
-    if (listings.remaining <= 0) return undefined;
+    if (listings.remaining <= 0) {
+        listings.exhausted();
+        return undefined;
+    }
     const exact = new Set();
     const folded = new Map();
     try {
