@@ -323,6 +323,8 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
             }
             if (!continueScan()) return undefined;
             totalBytes += length;
+            // Read by callers that share one byte budget across several checks.
+            result.bytesRead = totalBytes;
             return decoder.decode(Buffer.concat(chunks, length));
         } finally {
             await handle.close();

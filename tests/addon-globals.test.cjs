@@ -148,7 +148,7 @@ test("lists the frames of dependencies next to the AddOn, with sources relative 
         "BrokenLib/Broken.xml": ui('  <Frame name="BrokenLibFrame">'),
         "NoTocLib/Readme.txt": "",
         // A Ui root without the UI namespace has no error, so the other files of the dependency still count.
-        "PartLib/PartLib.toc": "Part.xml\nNoNamespace.xml\n..\\Elsewhere\\Frames.xml\n",
+        "PartLib/PartLib.toc": "Part.xml\nNoNamespace.xml\n..\\Elsewhere\\Frames.xml\nGone.xml\n",
         "PartLib/Part.xml": ui('  <Frame name="PartLibFrame"/>'),
         "PartLib/NoNamespace.xml": '<Ui>\n  <Frame name="PartLibHidden"/>\n</Ui>\n',
     });
@@ -163,10 +163,57 @@ test("lists the frames of dependencies next to the AddOn, with sources relative 
     const partial = result.notes.filter(note => note.startsWith("PartLib: "));
     assert.ok(partial.some(note => /^PartLib: NoNamespace\.xml: incomplete XML analysis/.test(note)), partial.join("\n"));
     assert.ok(partial.includes("PartLib: ..\\Elsewhere\\Frames.xml: not checked, so its frames are not listed."), partial.join("\n"));
+    assert.ok(partial.includes("PartLib: Gone.xml: not found, so its frames are not listed."), partial.join("\n"));
     // No local path is written into the generated file.
     assert.match(result.text, /\n-- frame, Demo\.xml:2\n---@type any\nDemoFrame = nil\n/);
     assert.match(result.text, /\n-- frame, \.\.\/CoreLib\/Sub\/Core\.xml:2\n---@type any\nCoreLibFrame = nil\n/);
     assert.ok(!result.text.includes(root), "the generated file holds no absolute path");
+});
+
+test("a dependency that cannot be read is noted and the rest is still written", async t => {
+    const root = await addon(t, {
+        "Demo/Demo.toc": "## Dependencies: CoreLib, OptLib\nDemo.xml\n",
+        "Demo/Demo.xml": ui('  <Frame name="DemoFrame"/>'),
+        "CoreLib/CoreLib.toc": "Core.xml\n",
+        "CoreLib/Core.xml": ui('  <Frame name="CoreLibFrame"/>'),
+        "OptLib/OptLib.toc": "Opt.xml\n",
+        "OptLib/Opt.xml": ui('  <Frame name="OptLibFrame"/>'),
+    });
+    const fsPromises = require("node:fs/promises");
+    const realpath = fsPromises.realpath;
+    fsPromises.realpath = async (file, ...rest) => {
+        if (path.basename(String(file)) === "CoreLib") throw Object.assign(new Error("denied " + file), { code: "EACCES" });
+        return realpath(file, ...rest);
+    };
+    t.after(() => { fsPromises.realpath = realpath; });
+    const result = await createAddonGlobals(path.join(root, "Demo"), "Demo.toc", sdk);
+    assert.deepEqual(result.globals, ["DemoFrame", "OptLibFrame"]);
+    assert.deepEqual(result.notes, ["CoreLib: could not be read (EACCES), so its frames are not listed."]);
+    // Cancelling still stops the whole update.
+    const controller = new AbortController();
+    fsPromises.realpath = async (file, ...rest) => {
+        if (path.basename(String(file)) === "CoreLib") controller.abort();
+        return realpath(file, ...rest);
+    };
+    await assert.rejects(createAddonGlobals(path.join(root, "Demo"), "Demo.toc", sdk, {}, { signal: controller.signal }),
+        { name: "AbortError" });
+});
+
+test("dependencies share one byte budget instead of one each", async t => {
+    const pad = bytes => "<!--" + "x".repeat(bytes) + "-->\n";
+    const root = await addon(t, {
+        "Demo/Demo.toc": "## Dependencies: ALib, BLib\nDemo.xml\n",
+        "Demo/Demo.xml": ui('  <Frame name="DemoFrame"/>'),
+        "ALib/ALib.toc": "A.xml\n",
+        "ALib/A.xml": ui(pad(600) + '  <Frame name="ALibFrame"/>'),
+        "BLib/BLib.toc": "B.xml\n",
+        "BLib/B.xml": ui(pad(600) + '  <Frame name="BLibFrame"/>'),
+    });
+    // Each dependency fits in 1000 bytes, but the two together do not.
+    const result = await createAddonGlobals(path.join(root, "Demo"), "Demo.toc", sdk, {}, { limits: { maxTotalBytes: 1000 } });
+    assert.deepEqual(result.globals, ["ALibFrame", "DemoFrame"]);
+    assert.equal(result.notes.length, 1);
+    assert.match(result.notes[0], /^BLib: Reference check stopped before exceeding the \d+ byte total-file limit, so its frames are not listed\.$/);
 });
 
 test("the frame element list holds each name once", () => {

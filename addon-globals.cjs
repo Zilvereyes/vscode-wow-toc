@@ -1,5 +1,5 @@
 const path = require("node:path");
-const { inspectAddonSources } = require("./xml-references.cjs");
+const { defaultSecurityLimits, inspectAddonSources } = require("./xml-references.cjs");
 const { findAddonDependencies } = require("./addon-dependencies.cjs");
 
 // This file is shared with wow-addon-dev. It creates the text of Editor/LuaLS/AddOnGlobals.lua.
@@ -29,19 +29,32 @@ function relativeSource(declaration, directory) {
 // folder, are left out with their notes.
 async function dependencyFrames(dependency, sdk, settings, options) {
     if (!dependency.manifest) return { note: "no TOC for the selected client" };
-    const result = await inspectAddonSources(dependency.folder, dependency.manifest, sdk, settings,
-        { ...options, repeatIncludes: false, collectFrames: true });
+    let result;
+    try {
+        result = await inspectAddonSources(dependency.folder, dependency.manifest, sdk, settings,
+            { ...options, repeatIncludes: false, collectFrames: true });
+    } catch (error) {
+        if (error.name === "AbortError") throw error;
+        // A folder that went away or cannot be read after it was found. The message may hold a local path.
+        return { note: error.code ? "could not be read (" + error.code + ")" : "could not be checked" };
+    }
     if (result.cancelled) throw abortError();
     if (result.manifestStatus !== "found") return { note: dependency.manifest + " is " + result.manifestStatus };
     if (result.parserErrors.length) return { note: dependency.manifest + " contains errors" };
-    if (result.truncated) return { note: result.truncationMessage.replace(/\.$/, "") };
+    if (result.truncated) return { note: result.truncationMessage.replace(/\.$/, ""), bytesRead: result.bytesRead };
     if (result.xmlErrors.length) return { note: result.xmlErrors[0] + " could not be read or contains errors" };
     const xmlRows = result.files.filter(row => row.status === "unverifiable" && /\.xml$/i.test(row.target.value));
     const unverifiable = xmlRows.find(row => !row.unchecked);
     if (unverifiable) return { note: unverifiable.target.value + " cannot be verified" };
     const notes = [...result.notes];
     for (const row of xmlRows) notes.push(row.target.value + ": not checked, so its frames are not listed.");
-    return { declarations: result.declarations, notes };
+    // The client does not load a missing file either, but the user does not see the dependency's warnings.
+    for (const row of result.files) {
+        if (row.status === "missing" && /\.xml$/i.test(row.target.value)) {
+            notes.push(row.target.value + ": not found, so its frames are not listed.");
+        }
+    }
+    return { declarations: result.declarations, notes, bytesRead: result.bytesRead };
 }
 
 /**
@@ -79,8 +92,19 @@ async function createAddonGlobals(directory, manifestName, sdk, settings = {}, o
     const declarations = result.declarations.map(declaration => relativeSource(declaration, directory));
     const dependencies = await findAddonDependencies(directory, result.dependencies, settings, options);
     notes.push(...dependencies.notes);
+    // All dependencies share one time and byte budget, the size of the limits for one check.
+    const budget = { ...defaultSecurityLimits, ...options.limits };
+    const deadline = Date.now() + budget.maxElapsedMs;
+    let bytesLeft = budget.maxTotalBytes;
     for (const dependency of dependencies.found) {
-        const frames = await dependencyFrames(dependency, sdk, settings, options);
+        const msLeft = deadline - Date.now();
+        if (msLeft <= 0 || bytesLeft <= 0) {
+            notes.push(dependency.name + ": the time or byte limit for dependencies was reached, so its frames are not listed.");
+            continue;
+        }
+        const frames = await dependencyFrames(dependency, sdk, settings,
+            { ...options, limits: { ...options.limits, maxElapsedMs: msLeft, maxTotalBytes: bytesLeft } });
+        bytesLeft -= frames.bytesRead ?? 0;
         if (frames.note) notes.push(dependency.name + ": " + frames.note + ", so its frames are not listed.");
         else {
             for (const note of frames.notes) notes.push(dependency.name + ": " + note);
