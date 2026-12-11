@@ -132,7 +132,10 @@ async function readNames(directory, listings) {
                 return undefined;
             }
             exact.add(entry.name);
-            folded.set(foldCase(entry.name), [...folded.get(foldCase(entry.name)) ?? [], entry.name]);
+            const key = foldCase(entry.name);
+            const matches = folded.get(key);
+            if (matches) matches.push(entry.name);
+            else folded.set(key, [entry.name]);
         }
     } catch (error) {
         // A folder that does not exist is reported as missing. Any other failure skips the case check, so say so.
