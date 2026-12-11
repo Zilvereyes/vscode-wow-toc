@@ -76,7 +76,7 @@
           "default": ""
         },
         "zilvereyes.wowToc.addonGlobalsManifest": {
-          "description": "TOC filename in the workspace root. When set, this generates Editor/LuaLS/AddOnGlobals.lua with the global names of the add-on's XML frames for LuaLS, using the XML reference client and text locale.",
+          "description": "TOC filename in the workspace root. When set, this generates Editor/LuaLS/AddOnGlobals.lua with the global names of the XML frames of the add-on and of the dependencies next to it for LuaLS, using the XML reference client and text locale.",
           "scope": "resource",
           "type": "string",
           "default": ""
@@ -129,7 +129,7 @@
     "url": "https://github.com/Zilvereyes/vscode-wow-addon-toc.git"
   },
   "scripts": {
-    "test": "node --test tests/grammar.test.cjs tests/saved-variables.test.cjs tests/theme.test.cjs tests/file-references.test.cjs tests/check-addon.test.cjs tests/reference-scheduler.test.cjs tests/addon-globals.test.cjs",
+    "test": "node --test tests/grammar.test.cjs tests/saved-variables.test.cjs tests/theme.test.cjs tests/file-references.test.cjs tests/check-addon.test.cjs tests/reference-scheduler.test.cjs tests/addon-globals.test.cjs tests/addon-dependencies.test.cjs",
     "build:sdk": "node build-sdk.cjs",
     "package:vsix": "npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --no-dependencies"
   },

@@ -134,6 +134,33 @@ test("an XML path that cannot be verified keeps the existing file", async t => {
     assert.ok(outside.notes.includes("..\\Other\\Frames.xml: not checked, so its frames are not listed."));
 });
 
+test("lists the frames of dependencies next to the AddOn, with sources relative to the AddOn", async t => {
+    const root = await addon(t, {
+        "Demo/Demo.toc": "## Dependencies: CoreLib, MissingLib, BrokenLib\n## OptionalDeps: OptLib, NoTocLib, NotInstalled\nDemo.xml\n",
+        "Demo/Demo.xml": ui('  <Frame name="DemoFrame"/>'),
+        "CoreLib/CoreLib.toc": "Sub\\Core.xml\n",
+        "CoreLib/Sub/Core.xml": ui('  <Frame name="CoreLibFrame"><Frames><Button name="$parentButton"/></Frames></Frame>'),
+        "OptLib/OptLib_Vanilla.toc": "Opt.xml\n",
+        "OptLib/OptLib.toc": "Other.xml\n",
+        "OptLib/Opt.xml": ui('  <Frame name="OptLibFrame"/>'),
+        "OptLib/Other.xml": ui('  <Frame name="OptLibRetailFrame"/>'),
+        "BrokenLib/BrokenLib.toc": "Broken.xml\n",
+        "BrokenLib/Broken.xml": ui('  <Frame name="BrokenLibFrame">'),
+        "NoTocLib/Readme.txt": "",
+    });
+    const result = await createAddonGlobals(path.join(root, "Demo"), "Demo.toc", sdk, { client: "classic-era" });
+    assert.deepEqual(result.globals, ["CoreLibFrame", "CoreLibFrameButton", "DemoFrame", "OptLibFrame"]);
+    assert.deepEqual(result.notes, [
+        "MissingLib: required dependency not found next to the AddOn.",
+        "BrokenLib: Broken.xml could not be read or contains errors, so its frames are not listed.",
+        "NoTocLib: no TOC for the selected client, so its frames are not listed.",
+    ]);
+    // No local path is written into the generated file.
+    assert.match(result.text, /\n-- frame, Demo\.xml:2\n---@type any\nDemoFrame = nil\n/);
+    assert.match(result.text, /\n-- frame, \.\.\/CoreLib\/Sub\/Core\.xml:2\n---@type any\nCoreLibFrame = nil\n/);
+    assert.ok(!result.text.includes(root), "the generated file holds no absolute path");
+});
+
 test("the frame element list holds each name once", () => {
     assert.equal(new Set(frameElementNames).size, frameElementNames.length);
     assert.ok(Object.isFrozen(frameElementNames));
