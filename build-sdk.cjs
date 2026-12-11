@@ -15,7 +15,8 @@ if (revision !== pin.revision || version !== pin.version) {
 const entry = name => JSON.stringify(path.join(sdk, "packages", name, "dist", "index.js"));
 const source = "export {parseToc} from " + entry("toc-parser") + ";\n"
     + "export {toGlobalDeclarations} from " + entry("toc-metadata-adapter") + ";\n"
-    + "export {analyzeXml} from " + entry("xml-analysis") + ";\n";
+    + "export {analyzeXml} from " + entry("xml-analysis") + ";\n"
+    + "export {createLuaLsGlobals} from " + entry("luals-globals") + ";\n";
 build({
     stdin: { contents: source, resolveDir: sdk },
     bundle: true,

@@ -4,11 +4,19 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
 const directoryParts = ["Editor", "LuaLS"];
-const filename = "SavedVariables.lua";
+const savedVariablesFilename = "SavedVariables.lua";
 
-// This file is shared with wow-addon-dev.
+// This file is shared with wow-addon-dev. Generated files live in Editor/LuaLS, where LuaLS finds them
+// without a settings change. A filename is one plain Lua file name, so it cannot leave that folder.
 
-function unsafePath(message = "Refusing to generate Editor/LuaLS/SavedVariables.lua because its path contains " +
+function checkFilename(filename) {
+    if (typeof filename !== "string" || !/^[A-Za-z][A-Za-z0-9]*\.lua$/.test(filename)) {
+        throw new TypeError("A generated editor file needs a plain .lua file name.");
+    }
+    return filename;
+}
+
+function unsafePath(message = "Refusing to generate a file in Editor/LuaLS because its path contains " +
     "a symbolic link, reparse point, or non-directory component.") {
     const error = new Error(message);
     error.code = "UnsafeWorkspacePath";
@@ -40,7 +48,7 @@ async function inspectDirectory(root, directory) {
     if (!isInside(root, resolved)) throw unsafePath();
 }
 
-async function prepareLayout(rootPath) {
+async function prepareLayout(rootPath, filename) {
     const root = await fs.realpath(rootPath);
     await inspectDirectory(root, root);
     let library = root;
@@ -56,7 +64,7 @@ async function prepareLayout(rootPath) {
         }
         await inspectDirectory(root, library);
     }
-    return { root, library, target: path.join(library, filename) };
+    return { root, library, filename, target: path.join(library, filename) };
 }
 
 function sameFile(left, right) {
@@ -98,8 +106,8 @@ async function readTarget(layout) {
     return { bytes, stat: after };
 }
 
-async function refreshedLayout(rootPath, expectedRoot) {
-    const layout = await prepareLayout(rootPath);
+async function refreshedLayout(rootPath, expectedRoot, filename) {
+    const layout = await prepareLayout(rootPath, filename);
     if (layout.root !== expectedRoot) throw changedFile();
     return layout;
 }
@@ -117,7 +125,7 @@ async function expectedTarget(layout, expectedBytes) {
 // Before anything is written, the new file must still be the entry in the checked folder inside the workspace,
 // so a folder swapped for a link between the check and the open cannot receive the bytes.
 async function verifyCreated(rootPath, layout, file, handle) {
-    const current = await refreshedLayout(rootPath, layout.root);
+    const current = await refreshedLayout(rootPath, layout.root, layout.filename);
     if (current.library !== layout.library) throw changedFile();
     const opened = await handle.stat();
     const linked = await fs.lstat(file);
@@ -174,10 +182,14 @@ async function readSavedVariablesManifest(rootPath, manifestName) {
     return { root, bytes };
 }
 
-async function readSavedVariablesFile(rootPath) {
-    const layout = await prepareLayout(rootPath);
+async function readGeneratedFile(rootPath, filename) {
+    const layout = await prepareLayout(rootPath, checkFilename(filename));
     const current = await readTarget(layout);
     return { path: layout.target, bytes: current?.bytes };
+}
+
+function readSavedVariablesFile(rootPath) {
+    return readGeneratedFile(rootPath, savedVariablesFilename);
 }
 
 /**
@@ -185,25 +197,25 @@ async function readSavedVariablesFile(rootPath) {
  * beforeReplace runs before the backup is written and again right before the rename; it throws to cancel,
  * for example when an editor holds unsaved changes to the file.
  */
-async function replaceSavedVariablesFile(rootPath, expectedBytes, replacementBytes, { beforeReplace } = {}) {
-    const initial = await prepareLayout(rootPath);
+async function replaceGeneratedFile(rootPath, filename, expectedBytes, replacementBytes, { beforeReplace } = {}) {
+    const initial = await prepareLayout(rootPath, checkFilename(filename));
     const current = await expectedTarget(initial, expectedBytes);
     const mode = current ? current.stat.mode & 0o777 : undefined;
     let backup;
     if (expectedBytes !== undefined) {
         await beforeReplace?.();
-        const layout = await refreshedLayout(rootPath, initial.root);
+        const layout = await refreshedLayout(rootPath, initial.root, filename);
         await expectedTarget(layout, expectedBytes);
         backup = layout.target + "." + randomUUID() + ".bak";
         await writeExclusive(rootPath, layout, backup, expectedBytes, mode);
     }
 
-    const stagedLayout = await refreshedLayout(rootPath, initial.root);
+    const stagedLayout = await refreshedLayout(rootPath, initial.root, filename);
     await expectedTarget(stagedLayout, expectedBytes);
     const staged = path.join(stagedLayout.library, "." + filename + "." + randomUUID() + ".tmp");
     try {
         await writeExclusive(rootPath, stagedLayout, staged, replacementBytes, mode);
-        const finalLayout = await refreshedLayout(rootPath, initial.root);
+        const finalLayout = await refreshedLayout(rootPath, initial.root, filename);
         await expectedTarget(finalLayout, expectedBytes);
         if (finalLayout.library !== stagedLayout.library) throw changedFile();
         // Last, so an edit made while the checks above wait on the file system is still caught.
@@ -222,4 +234,10 @@ async function replaceSavedVariablesFile(rootPath, expectedBytes, replacementByt
     }
 }
 
-module.exports = { readSavedVariablesManifest, readSavedVariablesFile, replaceSavedVariablesFile };
+function replaceSavedVariablesFile(rootPath, expectedBytes, replacementBytes, options) {
+    return replaceGeneratedFile(rootPath, savedVariablesFilename, expectedBytes, replacementBytes, options);
+}
+
+module.exports = {
+    readGeneratedFile, readSavedVariablesManifest, readSavedVariablesFile, replaceGeneratedFile, replaceSavedVariablesFile,
+};
