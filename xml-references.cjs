@@ -27,6 +27,8 @@ const defaultSecurityLimits = Object.freeze({
     maxElapsedMs: 10000,
     // The SDK's TOC parser has no limits of its own, and its memory grows with the number of lines.
     maxTocLines: 400000,
+    // Folder names read to compare upper/lower case. Past this, the check goes on without comparing case.
+    maxListedNames: 4000,
 });
 
 function securityLimits(overrides = {}) {
@@ -111,18 +113,77 @@ function checkCancellation(signal) {
     throw error;
 }
 
-async function lookup(root, value, relativeDirectory = ".", signal) {
+// Only A-Z are folded, as in the SDK's file-references package. Other names fall back to the file system's own lookup.
+const foldCase = name => name.replace(/[A-Z]/g, letter => letter.toLowerCase());
+
+// Reads one folder within the check's budget of names. Undefined leaves the file system's own lookup to decide.
+async function readNames(directory, listings) {
+    if (listings.remaining <= 0) {
+        listings.exhausted();
+        return undefined;
+    }
+    const exact = new Set();
+    const folded = new Map();
+    try {
+        // The iterator closes the folder when the loop ends early.
+        for await (const entry of await fs.opendir(directory, { bufferSize: 1024 })) {
+            if (--listings.remaining < 0) {
+                listings.exhausted();
+                return undefined;
+            }
+            exact.add(entry.name);
+            const key = foldCase(entry.name);
+            const matches = folded.get(key);
+            if (matches) matches.push(entry.name);
+            else folded.set(key, [entry.name]);
+        }
+    } catch (error) {
+        // A folder that does not exist is reported as missing. Any other failure skips the case check, so say so.
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") listings.unlisted();
+        return undefined;
+    }
+    return { exact, folded };
+}
+
+// Lists each folder once per check.
+async function listNames(directory, listings, signal) {
+    let listing = listings.folders.get(directory);
+    if (!listing) {
+        listing = readNames(directory, listings);
+        listings.folders.set(directory, listing);
+    }
+    const result = await listing;
+    checkCancellation(signal);
+    return result;
+}
+
+// Returns the name as written on disk, or a status when several names differ only in upper/lower case.
+async function nameOnDisk(directory, part, listings, signal) {
+    const listing = await listNames(directory, listings, signal);
+    if (!listing || listing.exact.has(part)) return { name: part };
+    const matches = listing.folded.get(foldCase(part)) ?? [];
+    if (matches.length > 1) return { status: "unverifiable" };
+    return { name: matches[0] ?? part };
+}
+
+// Without listings, names are looked up as the file system does and upper/lower case is not compared.
+async function lookup(root, value, relativeDirectory = ".", signal, listings) {
     checkCancellation(signal);
     const parts = relativeParts(value);
     if (!parts?.length) return { status: "unverifiable" };
     // References are relative to the XML file. Recheck the entire path from the add-on root.
-    const segments = [...relativeDirectory.split(path.sep).filter(part => part !== "."), ...parts];
+    const directoryParts = relativeDirectory.split(path.sep).filter(part => part !== ".");
+    const segments = [...directoryParts, ...parts];
+    const actualParts = [];
     let current = root;
     // The physical folder decides how the file's own relative references resolve.
     let folder = "root";
     for (const [index, part] of segments.entries()) {
         checkCancellation(signal);
-        current = path.join(current, part);
+        const onDisk = listings ? await nameOnDisk(current, part, listings, signal) : { name: part };
+        if (onDisk.status) return { status: onDisk.status };
+        if (index >= directoryParts.length) actualParts.push(onDisk.name);
+        current = path.join(current, onDisk.name);
         let item;
         try {
             item = await fs.lstat(current, { bigint: true });
@@ -133,14 +194,21 @@ async function lookup(root, value, relativeDirectory = ".", signal) {
         // A link can change path resolution or leave the selected add-on.
         if (item.isSymbolicLink()) return { status: "unverifiable" };
         if (index === segments.length - 1) {
+            if (!item.isFile()) return { status: "unverifiable" };
             // Device and inode collapse path aliases to one physical-file identity on every platform.
-            return item.isFile()
-                ? { status: "found", file: current, identity: item.dev.toString() + ":" + item.ino.toString(), folder }
-                : { status: "unverifiable" };
+            const found = { status: "found", file: current, identity: item.dev.toString() + ":" + item.ino.toString(), folder };
+            if (actualParts.some((name, position) => name !== parts[position])) found.actual = actualParts;
+            return found;
         }
         if (!item.isDirectory()) return { status: "unverifiable" };
         folder = item.dev.toString() + ":" + item.ino.toString();
     }
+}
+
+// Writes the names on disk into the reference, keeping its separators and "." folders.
+function spellAsOnDisk(value, actualParts) {
+    let next = 0;
+    return value.split(/([\\/])/).map(token => token === "\\" || token === "/" || token === "." ? token : actualParts[next++]).join("");
 }
 
 async function inspectAddonSources(directory, manifestName, sdk, settings = {}, options = {}) {
@@ -150,8 +218,17 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     if (isCancelled()) return { manifestStatus: "cancelled", notes: [], parserErrors: [], savedVariables: [], files: [], skippedTocEntries: 0, cancelled: true };
     const root = await fs.realpath(directory);
     checkCancellation(signal);
+    // The TOC is parsed and watched under the name it was given, so that name must exist as written.
     const manifest = await lookup(root, manifestName, ".", signal);
     const result = { manifestStatus: manifest.status, notes: [], parserErrors: [], savedVariables: [], files: [], skippedTocEntries: 0 };
+    const notedOnce = message => function () {
+        if (this.noted.has(message)) return;
+        this.noted.add(message);
+        result.notes.push(message);
+    };
+    const listings = { folders: new Map(), remaining: limits.maxListedNames, noted: new Set(),
+        exhausted: notedOnce("Upper/lower case is not compared in folders read after " + limits.maxListedNames + " names."),
+        unlisted: notedOnce("Upper/lower case is not compared in folders that cannot be listed.") };
     if (manifest.status === "cancelled") {
         result.cancelled = true;
         return result;
@@ -315,11 +392,14 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
             truncate(result, "Reference check stopped at the maximum XML depth of " + limits.maxDepth + ".");
             return;
         }
-        const resolved = await lookup(root, target.value, relativeDirectory, signal);
+        const resolved = await lookup(root, target.value, relativeDirectory, signal, listings);
         if (!continueScan()) return;
         const relativeFile = resolved.file && path.relative(root, resolved.file);
         const file = relativeFile && path.join(directory, relativeFile);
         const row = { kind, target, file, depth, status: resolved.status };
+        // Windows loads the file anyway, so a wrong-case XML file is still traversed below. A later
+        // cycle or incomplete status keeps `actual`, so the case warning is still reported.
+        if (resolved.actual) Object.assign(row, { status: "wrong-case", actual: spellAsOnDisk(target.value, resolved.actual) });
         if (!file || (kind !== "toc" && kind !== "include") || !/\.xml$/i.test(file)) {
             result.files.push(row);
             return;
@@ -372,28 +452,31 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
 async function findFileReferenceProblems(directory, manifestName, sdk, report = () => {}, settings = {}, options = {}) {
     const limits = securityLimits(options.limits);
     const result = await inspectAddonSources(directory, manifestName, sdk, settings, { ...options, repeatIncludes: false, limits });
-    if (result.cancelled) return { missingByFile: [], parserErrors: [], cancelled: true };
+    if (result.cancelled) return { missingByFile: [], wrongCaseByFile: [], parserErrors: [], cancelled: true };
     const maxProblemDiagnostics = Math.max(0, limits.maxDiagnostics - 1);
     const parserErrors = result.parserErrors.slice(0, maxProblemDiagnostics);
     if (parserErrors.length !== result.parserErrors.length) {
         truncate(result, "Reference diagnostics stopped at the " + limits.maxDiagnostics + " diagnostic limit.");
     }
     const missingByFile = new Map();
+    const wrongCaseByFile = new Map();
     let diagnosticCount = parserErrors.length;
-    for (const { kind, target, status } of result.files) {
-        if (status !== "missing") continue;
+    for (const { kind, target, status, actual } of result.files) {
+        const byFile = status === "missing" ? missingByFile : actual !== undefined ? wrongCaseByFile : undefined;
+        if (!byFile) continue;
         if (diagnosticCount >= maxProblemDiagnostics) {
             truncate(result, "Reference diagnostics stopped at the " + limits.maxDiagnostics + " diagnostic limit.");
             break;
         }
-        const list = missingByFile.get(target.source.file) ?? [];
-        list.push({ kind, target });
-        missingByFile.set(target.source.file, list);
+        const list = byFile.get(target.source.file) ?? [];
+        list.push(actual === undefined ? { kind, target } : { kind, target, actual });
+        byFile.set(target.source.file, list);
         ++diagnosticCount;
     }
     for (const note of result.notes) report(note);
     return {
         missingByFile: [...missingByFile].map(([file, missing]) => ({ file, missing })),
+        wrongCaseByFile: [...wrongCaseByFile].map(([file, wrongCase]) => ({ file, wrongCase })),
         parserErrors,
         truncated: result.truncated,
         truncationMessage: result.truncationMessage,

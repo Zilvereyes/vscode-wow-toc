@@ -4,7 +4,7 @@ const { inspectAddonSources } = require("./xml-references.cjs");
 const { normalizeTocSelection } = require("./toc-client.cjs");
 
 const labels = { toc: "TOC XML", "toc-lua": "TOC Lua", include: "Include", script: "Script" };
-const statuses = { unverifiable: "unverified", incomplete: "incomplete XML", cycle: "Include cycle" };
+const statuses = { unverifiable: "unverified", incomplete: "incomplete XML", cycle: "Include cycle", "wrong-case": "wrong case" };
 const inlineControlPattern = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 // This file is shared with wow-addon-dev. Extension-specific names come from registerAddonCheck's config.
 const inlineControlsPattern = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
@@ -65,7 +65,9 @@ function buildReport(directory, manifest, settings, result) {
         if (!result.files.length) line("  No active Lua or XML references");
         for (const [index, row] of result.files.entries()) {
             const display = row.file ? relative(row.file) : row.target.value;
-            const state = statuses[row.status] ?? row.status;
+            const wrongCase = row.status === "wrong-case" ? "" : ", wrong case";
+            const state = (statuses[row.status] ?? row.status) +
+                (row.actual === undefined ? "" : wrongCase + ", written " + row.target.value);
             line("  " + (index + 1) + ". " + "  ".repeat(Math.min(row.depth, 8)),
                 row.file ? { text: display, uri: vscode.Uri.file(row.file) } : display,
                 "  [" + labels[row.kind] + ", " + state + "]  ",

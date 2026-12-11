@@ -352,7 +352,7 @@ test("bounds XML files, depth, bytes, and cancelled scans", async t => {
 
     const cancelled = await findFileReferenceProblems(root, "Demo.toc", sdk, undefined, {},
         { isCancelled: () => true });
-    assert.deepEqual(cancelled, { missingByFile: [], parserErrors: [], cancelled: true });
+    assert.deepEqual(cancelled, { missingByFile: [], wrongCaseByFile: [], parserErrors: [], cancelled: true });
 });
 
 test("bounds elapsed time and SDK output", async t => {
@@ -387,7 +387,9 @@ test("bounds elapsed time and SDK output", async t => {
 test("default limits are four times the largest measured add-on", () => {
     // Largest values measured across 263 TOC files of real Classic Era add-ons.
     const measured = { maxFileBytes: 13148506, maxTotalBytes: 13148506, maxXmlFiles: 100, maxReferences: 501,
-        maxDepth: 4, maxParserItems: 517, maxElapsedMs: 835, maxTocLines: 94230 };
+        maxDepth: 4, maxParserItems: 517, maxElapsedMs: 835, maxTocLines: 94230,
+        // Measured across 526 TOC and client checks: at most 723 folder names read in one check.
+        maxListedNames: 723 };
     for (const [name, value] of Object.entries(measured)) {
         assert.ok(defaultSecurityLimits[name] >= 4 * value, name + " is below four times " + value);
     }
@@ -478,4 +480,141 @@ test("directives that each produce diagnostics stop the check before the SDK par
     assert.equal(parsed, 0);
     assert.equal(result.manifestStatus, "incomplete");
     assert.match(result.truncationMessage, /parser output exceeded 10000 items/);
+});
+
+test("reports references whose upper/lower case differs from the file or folder on disk", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const namespace = ' xmlns="http://www.blizzard.com/wow/ui/"';
+    const xml = entries => "<Ui" + namespace + ">\n" + entries.join("\n") + "\n</Ui>\n";
+    await fs.mkdir(path.join(root, "Modules"));
+    await fs.writeFile(path.join(root, "Demo.toc"), ["Core.lua", "core.lua", "Modules\\Load.xml", "modules/Load.xml", ""].join("\n"));
+    await fs.writeFile(path.join(root, "Core.lua"), "return\n");
+    await fs.writeFile(path.join(root, "Modules", "Load.xml"), xml([
+        '  <Include file="Child.XML"/>', '  <Script file="Module.lua"/>', '  <Script file="module.LUA"/>',
+    ]));
+    await fs.writeFile(path.join(root, "Modules", "Child.xml"), xml(['  <Script file="Module.lua"/>']));
+    await fs.writeFile(path.join(root, "Modules", "Module.lua"), "return\n");
+
+    const result = await inspectAddonSources(root, "Demo.toc", sdk, {}, { repeatIncludes: false });
+    assert.equal(result.manifestStatus, "found");
+    assert.deepEqual(result.files.map(row => [row.target.value, row.status, row.depth, row.actual]), [
+        ["Core.lua", "found", 0, undefined],
+        ["core.lua", "wrong-case", 0, "Core.lua"],
+        ["Modules\\Load.xml", "found", 0, undefined],
+        // The wrong-case Include still loads on Windows, so its references are checked too.
+        ["Child.XML", "wrong-case", 1, "Child.xml"],
+        ["Module.lua", "found", 2, undefined],
+        ["Module.lua", "found", 1, undefined],
+        ["module.LUA", "wrong-case", 1, "Module.lua"],
+        ["modules/Load.xml", "wrong-case", 0, "Modules/Load.xml"],
+    ]);
+
+    const problems = await findFileReferenceProblems(root, "Demo.toc", sdk);
+    assert.deepEqual(problems.missingByFile, []);
+    assert.deepEqual(problems.wrongCaseByFile.map(({ file, wrongCase }) => [path.relative(root, file),
+        wrongCase.map(({ kind, target, actual }) => [kind, target.value, actual])]), [
+        ["Demo.toc", [["toc-lua", "core.lua", "Core.lua"], ["toc", "modules/Load.xml", "Modules/Load.xml"]]],
+        [path.join("Modules", "Load.xml"), [["include", "Child.XML", "Child.xml"], ["script", "module.LUA", "Module.lua"]]],
+    ]);
+});
+
+test("a wrong-case reference with several matching names on a case-sensitive disk is unverifiable", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-ambiguous-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.writeFile(path.join(root, "Demo.toc"), "File.lua\nfile.lua\nFILE.lua\n");
+    await fs.writeFile(path.join(root, "File.lua"), "return\n");
+    let caseSensitive = true;
+    try {
+        await fs.writeFile(path.join(root, "file.lua"), "return\n", { flag: "wx" });
+    } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        caseSensitive = false;
+    }
+    const result = await inspectAddonSources(root, "Demo.toc", sdk);
+    const rows = result.files.map(row => [row.target.value, row.status]);
+    if (caseSensitive) {
+        assert.deepEqual(rows, [["File.lua", "found"], ["file.lua", "found"], ["FILE.lua", "unverifiable"]]);
+    } else {
+        assert.deepEqual(rows, [["File.lua", "found"], ["file.lua", "wrong-case"], ["FILE.lua", "wrong-case"]]);
+    }
+});
+
+test("the manifest is looked up as the file system does, so it is parsed under an existing name", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-manifest-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.writeFile(path.join(root, "Demo.toc"), "Core.lua\n");
+    await fs.writeFile(path.join(root, "Core.lua"), "return\n");
+    const caseSensitive = await fs.access(path.join(root, "demo.toc")).then(() => false, () => true);
+    const result = await inspectAddonSources(root, "demo.toc", sdk);
+    if (caseSensitive) {
+        // Diagnostics and links would otherwise point at a TOC name that does not exist.
+        assert.equal(result.manifestStatus, "missing");
+        assert.deepEqual(result.files, []);
+    } else {
+        assert.equal(result.manifestStatus, "found");
+        assert.deepEqual(result.files.map(row => row.status), ["found"]);
+    }
+});
+
+test("keeps the case warning of an XML file that is also a cycle or incomplete", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-xml-status-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const namespace = ' xmlns="http://www.blizzard.com/wow/ui/"';
+    await fs.writeFile(path.join(root, "Demo.toc"), "Root.xml\nbroken.XML\n");
+    await fs.writeFile(path.join(root, "Root.xml"), "<Ui" + namespace + '>\n  <Include file="root.XML"/>\n</Ui>\n');
+    await fs.writeFile(path.join(root, "Broken.xml"), "<Ui" + namespace + ">\n  <Include\n");
+    const result = await inspectAddonSources(root, "Demo.toc", sdk, {}, { repeatIncludes: false });
+    const rows = result.files.map(row => [row.target.value, row.status, row.actual]);
+    // root.XML resolves to Root.xml itself on every disk, so it is a cycle as well as a wrong-case reference.
+    assert.deepEqual(rows, [
+        ["Root.xml", "found", undefined],
+        ["root.XML", "cycle", "Root.xml"],
+        ["broken.XML", "incomplete", "Broken.xml"],
+    ]);
+    const problems = await findFileReferenceProblems(root, "Demo.toc", sdk);
+    assert.deepEqual(problems.wrongCaseByFile.flatMap(({ wrongCase }) => wrongCase.map(({ target, actual }) => [target.value, actual])),
+        [["root.XML", "Root.xml"], ["broken.XML", "Broken.xml"]]);
+});
+
+test("stops comparing upper/lower case after the folder-name budget and says so", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-budget-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.mkdir(path.join(root, "Big"));
+    for (let index = 0; index < 20; index++) await fs.writeFile(path.join(root, "Big", "File" + index + ".lua"), "return\n");
+    await fs.writeFile(path.join(root, "Demo.toc"), "core.lua\nBig\\file3.lua\n");
+    await fs.writeFile(path.join(root, "Core.lua"), "return\n");
+    const caseSensitive = await fs.access(path.join(root, "core.lua")).then(() => false, () => true);
+    const result = await inspectAddonSources(root, "Demo.toc", sdk, {}, { limits: { maxListedNames: 10 } });
+    // The root folder fits in the budget; the 20 names of Big do not.
+    assert.deepEqual(result.files.map(row => [row.target.value, row.status]),
+        [["core.lua", "wrong-case"], ["Big\\file3.lua", caseSensitive ? "missing" : "found"]]);
+    assert.deepEqual(result.notes, ["Upper/lower case is not compared in folders read after 10 names."]);
+
+    // The root folder's three names use the whole budget, so Big is not read and the note still appears.
+    const exact = await inspectAddonSources(root, "Demo.toc", sdk, {}, { limits: { maxListedNames: 3 } });
+    assert.deepEqual(exact.files.map(row => [row.target.value, row.status]),
+        [["core.lua", "wrong-case"], ["Big\\file3.lua", caseSensitive ? "missing" : "found"]]);
+    assert.deepEqual(exact.notes, ["Upper/lower case is not compared in folders read after 3 names."]);
+});
+
+test("says so when a folder cannot be listed, but not when it does not exist", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-unlisted-"));
+    t.after(async () => {
+        await fs.chmod(path.join(root, "Locked"), 0o755).catch(() => {});
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    await fs.mkdir(path.join(root, "Locked"));
+    await fs.writeFile(path.join(root, "Locked", "File.lua"), "return\n");
+    await fs.writeFile(path.join(root, "Demo.toc"), "Gone\\File.lua\nLocked\\File.lua\n");
+    const missingOnly = await inspectAddonSources(root, "Demo.toc", sdk, {}, { limits: { maxListedNames: 100 } });
+    assert.deepEqual(missingOnly.files.map(row => row.status), ["missing", "found"]);
+    assert.deepEqual(missingOnly.notes, []);
+
+    // A folder that may be entered but not read. Windows has no mode bit for that, and root reads it anyway.
+    if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs a POSIX folder without read permission");
+    await fs.chmod(path.join(root, "Locked"), 0o311);
+    const locked = await inspectAddonSources(root, "Demo.toc", sdk);
+    assert.deepEqual(locked.files.map(row => row.status), ["missing", "found"]);
+    assert.deepEqual(locked.notes, ["Upper/lower case is not compared in folders that cannot be listed."]);
 });
