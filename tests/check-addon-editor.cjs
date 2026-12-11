@@ -95,7 +95,7 @@ exports.run = async () => {
         const bidiFile = vscode.Uri.joinPath(folder.uri, bidiMarker);
         try {
             await fs.writeFile(bidiFile.fsPath, "return\n");
-            await fs.appendFile(toc.fsPath, "\n" + marker + "\n" + bidiMarker + "\n");
+            await fs.appendFile(toc.fsPath, "\n" + marker + "\n" + bidiMarker + "\nzilverui.LUA\n");
             const era = await reportFrom(report);
             assert.equal(era.uri.toString(), report.uri.toString());
             const warning = "CheckAddonClassicMissing.lua  [TOC Lua, missing]";
@@ -106,6 +106,11 @@ exports.run = async () => {
                 .find(link => era.getText(link.range) === "Bidirectional\\u202ERow.lua"), "escaped bidi filename link");
             assert.equal(bidiLink.target.fsPath, bidiFile.fsPath);
             evidence.classicMissing = era.getText().split("\n").find(row => row.includes(warning));
+            assert.match(era.getText(), /ZilverUI\.lua +\[TOC Lua, wrong case, written zilverui\.LUA\]/);
+            const wrongCase = await waitFor(() => vscode.languages.getDiagnostics(toc)
+                .find(item => item.code === "WOWTOC003"), "wrong-case diagnostic");
+            assert.equal(wrongCase.message, "Upper/lower case differs in TOC Lua file: zilverui.LUA is named ZilverUI.lua");
+            evidence.wrongCase = wrongCase.message;
             await setClient("retail");
             const retail = await reportFrom(lua);
             await waitFor(() => /Client +retail/.test(retail.getText()), "Retail report refresh");

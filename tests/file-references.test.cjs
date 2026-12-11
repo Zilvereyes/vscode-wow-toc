@@ -352,7 +352,7 @@ test("bounds XML files, depth, bytes, and cancelled scans", async t => {
 
     const cancelled = await findFileReferenceProblems(root, "Demo.toc", sdk, undefined, {},
         { isCancelled: () => true });
-    assert.deepEqual(cancelled, { missingByFile: [], parserErrors: [], cancelled: true });
+    assert.deepEqual(cancelled, { missingByFile: [], wrongCaseByFile: [], parserErrors: [], cancelled: true });
 });
 
 test("bounds elapsed time and SDK output", async t => {
@@ -478,4 +478,72 @@ test("directives that each produce diagnostics stop the check before the SDK par
     assert.equal(parsed, 0);
     assert.equal(result.manifestStatus, "incomplete");
     assert.match(result.truncationMessage, /parser output exceeded 10000 items/);
+});
+
+test("reports references whose upper/lower case differs from the file or folder on disk", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const namespace = ' xmlns="http://www.blizzard.com/wow/ui/"';
+    const xml = entries => "<Ui" + namespace + ">\n" + entries.join("\n") + "\n</Ui>\n";
+    await fs.mkdir(path.join(root, "Modules"));
+    await fs.writeFile(path.join(root, "Demo.toc"), ["Core.lua", "core.lua", "Modules\\Load.xml", "modules/Load.xml", ""].join("\n"));
+    await fs.writeFile(path.join(root, "Core.lua"), "return\n");
+    await fs.writeFile(path.join(root, "Modules", "Load.xml"), xml([
+        '  <Include file="Child.XML"/>', '  <Script file="Module.lua"/>', '  <Script file="module.LUA"/>',
+    ]));
+    await fs.writeFile(path.join(root, "Modules", "Child.xml"), xml(['  <Script file="Module.lua"/>']));
+    await fs.writeFile(path.join(root, "Modules", "Module.lua"), "return\n");
+
+    const result = await inspectAddonSources(root, "Demo.toc", sdk, {}, { repeatIncludes: false });
+    assert.equal(result.manifestStatus, "found");
+    assert.deepEqual(result.files.map(row => [row.target.value, row.status, row.depth, row.actual]), [
+        ["Core.lua", "found", 0, undefined],
+        ["core.lua", "wrong-case", 0, "Core.lua"],
+        ["Modules\\Load.xml", "found", 0, undefined],
+        // The wrong-case Include still loads on Windows, so its references are checked too.
+        ["Child.XML", "wrong-case", 1, "Child.xml"],
+        ["Module.lua", "found", 2, undefined],
+        ["Module.lua", "found", 1, undefined],
+        ["module.LUA", "wrong-case", 1, "Module.lua"],
+        ["modules/Load.xml", "wrong-case", 0, "Modules/Load.xml"],
+    ]);
+
+    const problems = await findFileReferenceProblems(root, "Demo.toc", sdk);
+    assert.deepEqual(problems.missingByFile, []);
+    assert.deepEqual(problems.wrongCaseByFile.map(({ file, wrongCase }) => [path.relative(root, file),
+        wrongCase.map(({ kind, target, actual }) => [kind, target.value, actual])]), [
+        ["Demo.toc", [["toc-lua", "core.lua", "Core.lua"], ["toc", "modules/Load.xml", "Modules/Load.xml"]]],
+        [path.join("Modules", "Load.xml"), [["include", "Child.XML", "Child.xml"], ["script", "module.LUA", "Module.lua"]]],
+    ]);
+});
+
+test("a wrong-case reference with several matching names on a case-sensitive disk is unverifiable", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-ambiguous-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.writeFile(path.join(root, "Demo.toc"), "File.lua\nfile.lua\nFILE.lua\n");
+    await fs.writeFile(path.join(root, "File.lua"), "return\n");
+    let caseSensitive = true;
+    try {
+        await fs.writeFile(path.join(root, "file.lua"), "return\n", { flag: "wx" });
+    } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        caseSensitive = false;
+    }
+    const result = await inspectAddonSources(root, "Demo.toc", sdk);
+    const rows = result.files.map(row => [row.target.value, row.status]);
+    if (caseSensitive) {
+        assert.deepEqual(rows, [["File.lua", "found"], ["file.lua", "found"], ["FILE.lua", "unverifiable"]]);
+    } else {
+        assert.deepEqual(rows, [["File.lua", "found"], ["file.lua", "wrong-case"], ["FILE.lua", "wrong-case"]]);
+    }
+});
+
+test("the manifest name is matched without regard to upper/lower case on disk", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-manifest-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.writeFile(path.join(root, "Demo.toc"), "Core.lua\n");
+    await fs.writeFile(path.join(root, "Core.lua"), "return\n");
+    const result = await inspectAddonSources(root, "demo.toc", sdk);
+    assert.equal(result.manifestStatus, "found");
+    assert.deepEqual(result.files.map(row => row.status), ["found"]);
 });

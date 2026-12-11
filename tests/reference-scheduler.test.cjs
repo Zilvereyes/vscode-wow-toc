@@ -146,6 +146,10 @@ test("reference diagnostics use the caller's names and show truncation", async (
         report("a note");
         return {
             missingByFile: [{ file: path.join(root, "Root.xml"), missing: [{ kind: "script", target: { value: "A.lua", source: { range } } }] }],
+            wrongCaseByFile: [
+                { file: path.join(root, "Root.xml"), wrongCase: [{ kind: "include", target: { value: "b.xml", source: { range } }, actual: "B.xml" }] },
+                { file: path.join(root, "Demo.toc"), wrongCase: [{ kind: "toc-lua", target: { value: "c.lua", source: { range } }, actual: "C.lua" }] },
+            ],
             parserErrors: [{ code: "TOC0001", message: "bad line", source: { range } }],
             truncationMessage: "Reference check stopped after 1 file references.",
         };
@@ -157,13 +161,15 @@ test("reference diagnostics use the caller's names and show truncation", async (
     await until(() => statuses.length === 2, "first check");
     assert.deepEqual(calls.map(call => [call.directory, call.manifestName, call.sdk, call.settings.client]),
         [[root, "Demo.toc", "sdk", "classic"]]);
-    assert.deepEqual(statuses, [{ status: "checking" }, { status: "finished", warnings: 1, notes: 1 }]);
+    assert.deepEqual(statuses, [{ status: "checking" }, { status: "finished", warnings: 3, notes: 1 }]);
     assert.deepEqual(output, ["Demo: a note"]);
     const xml = fake.collection.entries.get(fake.uri(path.join(root, "Root.xml")).toString());
     assert.deepEqual(xml.map(item => [item.source, item.code, item.message]),
-        [["Test Source", "WOWTOC001", "Missing Script file: A.lua"]]);
+        [["Test Source", "WOWTOC001", "Missing Script file: A.lua"],
+            ["Test Source", "WOWTOC003", "Upper/lower case differs in Include file: b.xml is named B.xml"]]);
     const toc = fake.collection.entries.get(manifest.toString());
     assert.deepEqual(toc.map(item => [item.source, item.code, item.message]), [
+        ["Test Source", "WOWTOC003", "Upper/lower case differs in TOC Lua file: c.lua is named C.lua"],
         ["Test Source", "TOC0001", "bad line"],
         ["Test Source", "WOWTOC002", "Reference check stopped after 1 file references."],
     ]);

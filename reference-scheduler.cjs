@@ -74,7 +74,7 @@ function createSerialRun(run, { delayMs = 200, onError = () => {} } = {}) {
 const referenceLabels = { include: "Include", script: "Script", toc: "TOC XML", "toc-lua": "TOC Lua" };
 
 /**
- * Checks the selected TOC and its XML files when they change, and shows missing files as diagnostics.
+ * Checks the selected TOC and its XML files when they change, and shows missing and wrong-case files as diagnostics.
  * options: source (diagnostic source name), settings ({ client, textLocale }), sdk, onStatus, delayMs, findProblems.
  */
 function watchXmlReferences(vscode, folder, manifest, output, options) {
@@ -96,7 +96,7 @@ function watchXmlReferences(vscode, folder, manifest, output, options) {
     const runner = createLatestRun(async ({ signal, isCurrent }) => {
         const notes = [];
         try {
-            const { missingByFile, parserErrors, truncationMessage } = await findProblems(folder.uri.fsPath,
+            const { missingByFile, wrongCaseByFile = [], parserErrors, truncationMessage } = await findProblems(folder.uri.fsPath,
                 manifestName, sdk, message => notes.push(message), settings, { signal });
             if (!isCurrent()) return;
             for (const note of notes) output.appendLine(folder.name + ": " + note);
@@ -104,6 +104,15 @@ function watchXmlReferences(vscode, folder, manifest, output, options) {
                 diagnostic(reference.target.source.range,
                     "Missing " + referenceLabels[reference.kind] + " file: " + reference.target.value,
                     vscode.DiagnosticSeverity.Warning, "WOWTOC001"))]);
+            for (const { file, wrongCase } of wrongCaseByFile) {
+                const items = wrongCase.map(reference => diagnostic(reference.target.source.range,
+                    "Upper/lower case differs in " + referenceLabels[reference.kind] + " file: " + reference.target.value +
+                    " is named " + reference.actual, vscode.DiagnosticSeverity.Warning, "WOWTOC003"));
+                const uri = vscode.Uri.file(file);
+                const existing = entries.find(([entry]) => entry.toString() === uri.toString());
+                if (existing) existing[1].push(...items);
+                else entries.push([uri, items]);
+            }
             const manifestDiagnostics = parserErrors.map(issue =>
                 diagnostic(issue.source.range, issue.message, vscode.DiagnosticSeverity.Error, issue.code));
             if (truncationMessage) {
@@ -122,7 +131,8 @@ function watchXmlReferences(vscode, folder, manifest, output, options) {
             });
             diagnostics.set(entries);
             onStatus({ status: "finished",
-                warnings: missingByFile.reduce((count, item) => count + item.missing.length, 0), notes: notes.length });
+                warnings: missingByFile.reduce((count, item) => count + item.missing.length, 0) +
+                    wrongCaseByFile.reduce((count, item) => count + item.wrongCase.length, 0), notes: notes.length });
         } catch (error) {
             if (!isCurrent()) return;
             diagnostics.clear();
