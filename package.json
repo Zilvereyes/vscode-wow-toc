@@ -26,6 +26,11 @@
         "command": "zilvereyes.wowToc.checkAddon",
         "title": "Check AddOn",
         "category": "WoW TOC"
+      },
+      {
+        "command": "zilvereyes.wowToc.updateAddonGlobals",
+        "title": "Update AddOn Globals for LuaLS",
+        "category": "WoW TOC"
       }
     ],
     "languages": [

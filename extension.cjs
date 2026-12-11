@@ -43,11 +43,14 @@ async function updateAddonGlobals(folder, manifest, output, { signal, isCurrent 
     const settings = { client: configuration.get(xmlClient), textLocale: configuration.get(xmlLocale) };
     const result = await addonGlobals.createAddonGlobals(folder.uri.fsPath, path.basename(manifest.fsPath),
         require("./dist/sdk.cjs"), settings, { signal, isCancelled: () => !isCurrent() });
-    if (!isCurrent()) return;
+    if (!isCurrent()) return undefined;
     for (const note of result.notes) output.appendLine(folder.name + ": " + note);
     const text = result.text;
-    if (!await syncGeneratedFile(vscode, folder, addonGlobals.filename, addonGlobals.generatedHeader, text, { isCurrent })) return;
-    output.appendLine(folder.name + ": " + result.globals.length + " XML frame globals from " + manifest.path.split("/").pop());
+    const written = await syncGeneratedFile(vscode, folder, addonGlobals.filename, addonGlobals.generatedHeader, text, { isCurrent });
+    if (written) {
+        output.appendLine(folder.name + ": " + result.globals.length + " XML frame globals from " + manifest.path.split("/").pop());
+    }
+    return { written, globals: result.globals.length };
 }
 
 // Updates Editor/LuaLS/AddOnGlobals.lua when the TOC or an XML file of the folder changes.
@@ -82,6 +85,8 @@ function watchAddonGlobals(folder, manifest, output, queue) {
     ];
     schedule();
     return {
+        // Runs the update once, after any queued run, and returns its result or throws its error.
+        runNow: run,
         dispose() {
             controller.abort();
             runner.dispose();
@@ -99,11 +104,13 @@ function activate(context) {
     const xmlWatchers = [];
     // One queue per folder for AddOnGlobals.lua, kept across settings changes.
     const globalsQueues = new Map();
+    const globalsWatchers = new Map();
 
     function disposeWatchers() {
         for (const watcher of folders.values()) watcher.dispose();
         folders.clear();
         for (const watcher of xmlWatchers.splice(0)) watcher.dispose();
+        globalsWatchers.clear();
     }
 
     function watch(folder) {
@@ -144,7 +151,9 @@ function activate(context) {
                 if (globalsManifest) {
                     const key = folder.uri.toString();
                     if (!globalsQueues.has(key)) globalsQueues.set(key, { pending: Promise.resolve() });
-                    xmlWatchers.push(watchAddonGlobals(folder, globalsManifest, globalsOutput, globalsQueues.get(key)));
+                    const globalsWatcher = watchAddonGlobals(folder, globalsManifest, globalsOutput, globalsQueues.get(key));
+                    xmlWatchers.push(globalsWatcher);
+                    globalsWatchers.set(key, globalsWatcher);
                 }
                 const manifest = selectedManifest(folder, xmlOutput, xmlSetting);
                 if (!manifest) continue;
@@ -167,6 +176,41 @@ function activate(context) {
                 event.affectsConfiguration(xmlClient) || event.affectsConfiguration(xmlLocale)) rebuild();
         }),
         { dispose: disposeWatchers });
+    // Updates the file now for the folder of the active editor, the only folder, or a folder the user picks.
+    // Returns { written, globals } for tests and other callers.
+    async function updateAddonGlobalsNow() {
+        if (!vscode.workspace.isTrusted) {
+            vscode.window.showWarningMessage("Trust this workspace to generate AddOn globals for LuaLS.");
+            return undefined;
+        }
+        const folders = vscode.workspace.workspaceFolders ?? [];
+        const editor = vscode.window.activeTextEditor;
+        const folder = (editor && vscode.workspace.getWorkspaceFolder(editor.document.uri)) ??
+            (folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick());
+        if (!folder) return undefined;
+        const watcher = globalsWatchers.get(folder.uri.toString());
+        if (!watcher) {
+            vscode.window.showInformationMessage(folder.uri.scheme === "file"
+                ? "Set zilvereyes.wowToc.addonGlobalsManifest to a TOC filename in " + folder.name + " first."
+                : "AddOn globals can only be generated in a local file workspace.");
+            return undefined;
+        }
+        try {
+            const result = await watcher.runNow();
+            if (!result) return undefined;
+            vscode.window.showInformationMessage(result.written
+                ? folder.name + ": wrote " + result.globals + " XML frame globals to Editor/LuaLS/" + addonGlobals.filename + "."
+                : folder.name + ": Editor/LuaLS/" + addonGlobals.filename + " is up to date (" + result.globals + " XML frame globals).");
+            return result;
+        } catch (error) {
+            if (error.name === "AbortError") return undefined;
+            globalsOutput.appendLine(folder.name + ": " + error.message);
+            vscode.window.showErrorMessage(folder.name + ": " + error.message);
+            return undefined;
+        }
+    }
+
+    context.subscriptions.push(vscode.commands.registerCommand("zilvereyes.wowToc.updateAddonGlobals", updateAddonGlobalsNow));
     registerAddonCheck(context, {
         command: "zilvereyes.wowToc.checkAddon",
         scheme: "wow-toc-report",
