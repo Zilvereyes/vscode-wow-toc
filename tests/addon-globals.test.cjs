@@ -136,7 +136,7 @@ test("an XML path that cannot be verified keeps the existing file", async t => {
 
 test("lists the frames of dependencies next to the AddOn, with sources relative to the AddOn", async t => {
     const root = await addon(t, {
-        "Demo/Demo.toc": "## Dependencies: CoreLib, MissingLib, BrokenLib\n## OptionalDeps: OptLib, NoTocLib, NotInstalled\nDemo.xml\n",
+        "Demo/Demo.toc": "## Dependencies: CoreLib, MissingLib, BrokenLib\n## OptionalDeps: OptLib, NoTocLib, PartLib, NotInstalled\nDemo.xml\n",
         "Demo/Demo.xml": ui('  <Frame name="DemoFrame"/>'),
         "CoreLib/CoreLib.toc": "Sub\\Core.xml\n",
         "CoreLib/Sub/Core.xml": ui('  <Frame name="CoreLibFrame"><Frames><Button name="$parentButton"/></Frames></Frame>'),
@@ -147,14 +147,22 @@ test("lists the frames of dependencies next to the AddOn, with sources relative 
         "BrokenLib/BrokenLib.toc": "Broken.xml\n",
         "BrokenLib/Broken.xml": ui('  <Frame name="BrokenLibFrame">'),
         "NoTocLib/Readme.txt": "",
+        // A Ui root without the UI namespace has no error, so the other files of the dependency still count.
+        "PartLib/PartLib.toc": "Part.xml\nNoNamespace.xml\n..\\Elsewhere\\Frames.xml\n",
+        "PartLib/Part.xml": ui('  <Frame name="PartLibFrame"/>'),
+        "PartLib/NoNamespace.xml": '<Ui>\n  <Frame name="PartLibHidden"/>\n</Ui>\n',
     });
     const result = await createAddonGlobals(path.join(root, "Demo"), "Demo.toc", sdk, { client: "classic-era" });
-    assert.deepEqual(result.globals, ["CoreLibFrame", "CoreLibFrameButton", "DemoFrame", "OptLibFrame"]);
-    assert.deepEqual(result.notes, [
+    assert.deepEqual(result.globals, ["CoreLibFrame", "CoreLibFrameButton", "DemoFrame", "OptLibFrame", "PartLibFrame"]);
+    assert.deepEqual(result.notes.filter(note => !note.startsWith("PartLib: ")), [
         "MissingLib: required dependency not found next to the AddOn.",
         "BrokenLib: Broken.xml could not be read or contains errors, so its frames are not listed.",
         "NoTocLib: no TOC for the selected client, so its frames are not listed.",
     ]);
+    // The notes of a dependency that is checked only in part are passed on, with its name.
+    const partial = result.notes.filter(note => note.startsWith("PartLib: "));
+    assert.ok(partial.some(note => /^PartLib: NoNamespace\.xml: incomplete XML analysis/.test(note)), partial.join("\n"));
+    assert.ok(partial.includes("PartLib: ..\\Elsewhere\\Frames.xml: not checked, so its frames are not listed."), partial.join("\n"));
     // No local path is written into the generated file.
     assert.match(result.text, /\n-- frame, Demo\.xml:2\n---@type any\nDemoFrame = nil\n/);
     assert.match(result.text, /\n-- frame, \.\.\/CoreLib\/Sub\/Core\.xml:2\n---@type any\nCoreLibFrame = nil\n/);

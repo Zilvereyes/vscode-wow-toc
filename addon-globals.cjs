@@ -23,8 +23,10 @@ function relativeSource(declaration, directory) {
     return { ...declaration, source: { ...declaration.source, file } };
 }
 
-// The frames of one dependency. A dependency that cannot be checked completely is left out with a note,
-// so that the add-on's own names are still written.
+// The frames of one dependency, by the same rules as the add-on's own files. A dependency with a file that
+// cannot be read, has an error or cannot be verified is left out with a note, so that the add-on's own names
+// are still written. XML that has no error but cannot be analysed, and paths that leave the dependency
+// folder, are left out with their notes.
 async function dependencyFrames(dependency, sdk, settings, options) {
     if (!dependency.manifest) return { note: "no TOC for the selected client" };
     const result = await inspectAddonSources(dependency.folder, dependency.manifest, sdk, settings,
@@ -34,10 +36,12 @@ async function dependencyFrames(dependency, sdk, settings, options) {
     if (result.parserErrors.length) return { note: dependency.manifest + " contains errors" };
     if (result.truncated) return { note: result.truncationMessage.replace(/\.$/, "") };
     if (result.xmlErrors.length) return { note: result.xmlErrors[0] + " could not be read or contains errors" };
-    const unverifiable = result.files.find(row => row.status === "unverifiable" && !row.unchecked &&
-        /\.xml$/i.test(row.target.value));
+    const xmlRows = result.files.filter(row => row.status === "unverifiable" && /\.xml$/i.test(row.target.value));
+    const unverifiable = xmlRows.find(row => !row.unchecked);
     if (unverifiable) return { note: unverifiable.target.value + " cannot be verified" };
-    return { declarations: result.declarations };
+    const notes = [...result.notes];
+    for (const row of xmlRows) notes.push(row.target.value + ": not checked, so its frames are not listed.");
+    return { declarations: result.declarations, notes };
 }
 
 /**
@@ -78,7 +82,10 @@ async function createAddonGlobals(directory, manifestName, sdk, settings = {}, o
     for (const dependency of dependencies.found) {
         const frames = await dependencyFrames(dependency, sdk, settings, options);
         if (frames.note) notes.push(dependency.name + ": " + frames.note + ", so its frames are not listed.");
-        else declarations.push(...frames.declarations.map(declaration => relativeSource(declaration, directory)));
+        else {
+            for (const note of frames.notes) notes.push(dependency.name + ": " + note);
+            declarations.push(...frames.declarations.map(declaration => relativeSource(declaration, directory)));
+        }
     }
     const created = sdk.createLuaLsGlobals(declarations);
     if (!created.text.startsWith(generatedHeader)) throw new Error("Unrecognized LuaLS globals file header.");
