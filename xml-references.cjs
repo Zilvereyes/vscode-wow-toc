@@ -134,7 +134,9 @@ async function readNames(directory, listings) {
             exact.add(entry.name);
             folded.set(foldCase(entry.name), [...folded.get(foldCase(entry.name)) ?? [], entry.name]);
         }
-    } catch {
+    } catch (error) {
+        // A folder that does not exist is reported as missing. Any other failure skips the case check, so say so.
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") listings.unlisted();
         return undefined;
     }
     return { exact, folded };
@@ -216,11 +218,14 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     // The TOC is parsed and watched under the name it was given, so that name must exist as written.
     const manifest = await lookup(root, manifestName, ".", signal);
     const result = { manifestStatus: manifest.status, notes: [], parserErrors: [], savedVariables: [], files: [], skippedTocEntries: 0 };
-    const listings = { folders: new Map(), remaining: limits.maxListedNames, exhausted() {
-        if (this.reported) return;
-        this.reported = true;
-        result.notes.push("Upper/lower case is not compared in folders read after " + limits.maxListedNames + " names.");
-    } };
+    const notedOnce = message => function () {
+        if (this.noted.has(message)) return;
+        this.noted.add(message);
+        result.notes.push(message);
+    };
+    const listings = { folders: new Map(), remaining: limits.maxListedNames, noted: new Set(),
+        exhausted: notedOnce("Upper/lower case is not compared in folders read after " + limits.maxListedNames + " names."),
+        unlisted: notedOnce("Upper/lower case is not compared in folders that cannot be listed.") };
     if (manifest.status === "cancelled") {
         result.cancelled = true;
         return result;

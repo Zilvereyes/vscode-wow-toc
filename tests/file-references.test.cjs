@@ -597,3 +597,24 @@ test("stops comparing upper/lower case after the folder-name budget and says so"
         [["core.lua", "wrong-case"], ["Big\\file3.lua", caseSensitive ? "missing" : "found"]]);
     assert.deepEqual(exact.notes, ["Upper/lower case is not compared in folders read after 3 names."]);
 });
+
+test("says so when a folder cannot be listed, but not when it does not exist", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-case-unlisted-"));
+    t.after(async () => {
+        await fs.chmod(path.join(root, "Locked"), 0o755).catch(() => {});
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    await fs.mkdir(path.join(root, "Locked"));
+    await fs.writeFile(path.join(root, "Locked", "File.lua"), "return\n");
+    await fs.writeFile(path.join(root, "Demo.toc"), "Gone\\File.lua\nLocked\\File.lua\n");
+    const missingOnly = await inspectAddonSources(root, "Demo.toc", sdk, {}, { limits: { maxListedNames: 100 } });
+    assert.deepEqual(missingOnly.files.map(row => row.status), ["missing", "found"]);
+    assert.deepEqual(missingOnly.notes, []);
+
+    // A folder that may be entered but not read. Windows has no mode bit for that, and root reads it anyway.
+    if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs a POSIX folder without read permission");
+    await fs.chmod(path.join(root, "Locked"), 0o311);
+    const locked = await inspectAddonSources(root, "Demo.toc", sdk);
+    assert.deepEqual(locked.files.map(row => row.status), ["missing", "found"]);
+    assert.deepEqual(locked.notes, ["Upper/lower case is not compared in folders that cannot be listed."]);
+});
