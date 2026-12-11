@@ -76,4 +76,3 @@ function selectTocFileEntries({ metadata, entries }, settings) {
 }
 
 module.exports = { normalizeTocSelection, selectTocFileEntries };
-
