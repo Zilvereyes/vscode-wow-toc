@@ -95,6 +95,16 @@ exports.run = async () => {
             return /GlobalsAfterDelete = nil/.test(await read(globalsFile));
         }, "AddOnGlobals.lua is created again after the editor is closed");
 
+        // The command updates the file now: a deleted file is created again, then it is up to date.
+        await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+        await fs.rm(globalsFile);
+        const created = await vscode.commands.executeCommand("zilvereyes.wowToc.updateAddonGlobals");
+        assert.equal(created.written, true);
+        assert.ok(created.globals > 0);
+        assert.match(await read(globalsFile), /GlobalsAfterDelete = nil/);
+        assert.deepEqual(await vscode.commands.executeCommand("zilvereyes.wowToc.updateAddonGlobals"),
+            { written: false, globals: created.globals });
+
         // An open editor with unsaved changes wins, and so does a hand-written file.
         const document = await vscode.workspace.openTextDocument(vscode.Uri.file(globalsFile));
         const editor = await vscode.window.showTextDocument(document);
@@ -113,6 +123,11 @@ exports.run = async () => {
         await fs.writeFile(path.join(root, "GlobalsCheck.xml"), ui('  <Frame name="GlobalsHandFrame"/>'));
         await sleep(2000);
         assert.equal(await read(globalsFile), "-- hand-written\nMine = nil\n");
+        // Without the setting the command writes nothing.
+        await set("addonGlobalsManifest", undefined);
+        await fs.rm(globalsFile, { force: true });
+        assert.equal(await vscode.commands.executeCommand("zilvereyes.wowToc.updateAddonGlobals"), undefined);
+        await assert.rejects(fs.access(globalsFile));
     } finally {
         await set("addonGlobalsManifest", undefined);
         await set("savedVariablesManifest", undefined);
