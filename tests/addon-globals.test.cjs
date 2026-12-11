@@ -1,0 +1,106 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const { createAddonGlobals, filename, generatedHeader } = require("../addon-globals.cjs");
+const { readGeneratedFile, replaceGeneratedFile } = require("../saved-variables-file.cjs");
+const { frameElementNames } = require("../xml-references.cjs");
+const sdk = require("../dist/sdk.cjs");
+
+const ui = body => '<Ui xmlns="http://www.blizzard.com/wow/ui/">\n' + body + "\n</Ui>\n";
+
+async function addon(t, files) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-globals-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    for (const [name, text] of Object.entries(files)) {
+        await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+        await fs.writeFile(path.join(root, name), text);
+    }
+    return root;
+}
+
+test("lists XML frame names, $parent names, named regions and fonts", async t => {
+    const root = await addon(t, {
+        "Demo.toc": "## Interface: 11508\nCore.lua\nDemo.xml\n",
+        "Core.lua": "DemoLuaGlobal = 1\n",
+        "Demo.xml": ui([
+            '  <Font name="DemoFont" font="Fonts\\FRIZQT__.TTF" height="12" virtual="true"/>',
+            '  <FontFamily name="DemoFontFamily" virtual="true"><Member alphabet="roman"><Font font="Fonts\\FRIZQT__.TTF" height="12"/></Member></FontFamily>',
+            '  <Frame name="DemoFrame">',
+            '    <Layers><Layer><FontString name="$parentTitle"/></Layer></Layers>',
+            '    <Frames><Button name="$parentClose"><NormalTexture name="$parentNormal"/></Button></Frames>',
+            "  </Frame>",
+        ].join("\n")),
+    });
+    const result = await createAddonGlobals(root, "Demo.toc", sdk);
+    assert.ok(result.text.startsWith(generatedHeader));
+    assert.deepEqual(result.globals,
+        ["DemoFont", "DemoFontFamily", "DemoFrame", "DemoFrameClose", "DemoFrameCloseNormal", "DemoFrameTitle"]);
+    // Lua globals are left to LuaLS, which reads the add-on's Lua files itself.
+    assert.doesNotMatch(result.text, /DemoLuaGlobal/);
+    assert.match(result.text, /\n---@type any\nDemoFrameTitle = nil\n/);
+});
+
+test("uses templates from earlier TOC files and from Includes, in load order", async t => {
+    const template = '  <Frame name="DemoTemplate" virtual="true"><Layers><Layer><Texture name="$parentIcon"/></Layer></Layers></Frame>';
+    const root = await addon(t, {
+        "Demo.toc": "Templates.xml\nFrames.xml\nIncluding.xml\n",
+        "Templates.xml": ui(template),
+        "Frames.xml": ui('  <Frame name="DemoFromToc" inherits="DemoTemplate"/>'),
+        "Including.xml": ui('  <Include file="Nested\\More.xml"/>\n  <Frame name="DemoFromInclude" inherits="MoreTemplate"/>'),
+        "Nested/More.xml": ui('  <Frame name="MoreTemplate" virtual="true"><Layers><Layer><FontString name="$parentText"/></Layer></Layers></Frame>'),
+    });
+    const { globals } = await createAddonGlobals(root, "Demo.toc", sdk);
+    assert.deepEqual(globals, ["DemoFromInclude", "DemoFromIncludeText", "DemoFromToc", "DemoFromTocIcon"]);
+});
+
+test("leaves out frames from TOC entries for another client", async t => {
+    const root = await addon(t, {
+        "Demo.toc": "Shared.xml\n[AllowLoadGameType standard] Retail.xml\n[AllowLoadGameType vanilla] Classic.xml\n",
+        "Shared.xml": ui('  <Frame name="DemoShared"/>'),
+        "Retail.xml": ui('  <Frame name="DemoRetail"/>'),
+        "Classic.xml": ui('  <Frame name="DemoClassic"/>'),
+    });
+    assert.deepEqual((await createAddonGlobals(root, "Demo.toc", sdk, { client: "classic-era" })).globals,
+        ["DemoClassic", "DemoShared"]);
+    assert.deepEqual((await createAddonGlobals(root, "Demo.toc", sdk, { client: "retail" })).globals,
+        ["DemoRetail", "DemoShared"]);
+});
+
+test("refuses to return a partial list, so an existing file keeps its names", async t => {
+    const root = await addon(t, {
+        "Demo.toc": "A.xml\nB.xml\n",
+        "A.xml": ui('  <Frame name="DemoA"/>'),
+        "B.xml": ui('  <Frame name="DemoB"/>'),
+    });
+    await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk, {}, { limits: { maxXmlFiles: 1 } }),
+        /stopped after 1 unique XML files\. AddOn globals were not updated\./);
+    await assert.rejects(createAddonGlobals(root, "Missing.toc", sdk), /Missing\.toc is missing/);
+    await fs.writeFile(path.join(root, "B.xml"), ui('  <Frame name="DemoB">'));
+    await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk), /B\.xml contains errors, so AddOn globals were not updated\./);
+    // A Ui root without the UI namespace has no error, so the other files still count.
+    await fs.writeFile(path.join(root, "B.xml"), '<Ui>\n  <Frame name="DemoB"/>\n</Ui>\n');
+    const partial = await createAddonGlobals(root, "Demo.toc", sdk);
+    assert.deepEqual(partial.globals, ["DemoA"]);
+    assert.ok(partial.notes.some(note => /^B\.xml: incomplete XML analysis/.test(note)));
+    await fs.writeFile(path.join(root, "Bad.toc"), "## Interface: 11508\n## Title [Unrecognized]: Test\nA.xml\n");
+    await assert.rejects(createAddonGlobals(root, "Bad.toc", sdk), /Bad\.toc is invalid, so AddOn globals were not updated\./);
+});
+
+test("the frame element list holds each name once", () => {
+    assert.equal(new Set(frameElementNames).size, frameElementNames.length);
+    assert.ok(Object.isFrozen(frameElementNames));
+});
+
+test("generated files take only a plain .lua name inside Editor/LuaLS", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "wow-toc-generated-name-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await replaceGeneratedFile(root, filename, undefined, Buffer.from(generatedHeader));
+    assert.equal((await readGeneratedFile(root, filename)).bytes.toString(), generatedHeader);
+    assert.equal(await fs.readFile(path.join(root, "Editor", "LuaLS", "AddOnGlobals.lua"), "utf8"), generatedHeader);
+    for (const name of ["../Escape.lua", "Sub/File.lua", "Sub\\\\File.lua", "File.txt", ".Hidden.lua", "", undefined]) {
+        await assert.rejects(replaceGeneratedFile(root, name, undefined, Buffer.from("x")), TypeError, String(name));
+        await assert.rejects(readGeneratedFile(root, name), TypeError, String(name));
+    }
+});

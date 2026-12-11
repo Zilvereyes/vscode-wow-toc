@@ -12,6 +12,24 @@ const policy = {
     handlerContainers: [],
     handlerElements: [],
 };
+// XML elements whose name attribute gives a global name. The frame types are the FrameType list of the
+// pinned WoW API annotations (MIT). The rest are named regions, fonts, and the textures and text that
+// buttons, sliders, status bars, cooldowns and colour pickers create from their own child elements.
+const frameElementNames = Object.freeze([
+    "Frame", "ArchaeologyDigSiteFrame", "Browser", "Button", "CheckButton", "Checkout", "CinematicModel", "ColorSelect",
+    "Cooldown", "DressUpModel", "EditBox", "EventFrame", "FogOfWarFrame", "GameTooltip", "ItemButton", "MessageFrame",
+    "Minimap", "Model", "ModelScene", "MovieFrame", "OffScreenFrame", "PlayerModel", "QuestPOIFrame", "ScenarioPOIFrame",
+    "ScrollFrame", "ScrollingMessageFrame", "SimpleHTML", "Slider", "StatusBar", "TabardModel", "UnitPositionFrame",
+    "ContainedAlertFrame", "DropdownButton", "DropDownToggleButton",
+    "FontString", "Texture", "MaskTexture", "Line", "Font", "FontFamily",
+    "NormalTexture", "PushedTexture", "DisabledTexture", "HighlightTexture", "CheckedTexture", "DisabledCheckedTexture",
+    "ButtonText", "ThumbTexture", "BarTexture", "SwipeTexture", "EdgeTexture", "BlingTexture",
+    "ColorWheelTexture", "ColorWheelThumbTexture", "ColorValueTexture", "ColorValueThumbTexture",
+    "ColorAlphaTexture", "ColorAlphaThumbTexture",
+]);
+const framePolicy = { ...policy, frameElements: frameElementNames.map(element) };
+// Fonts are global objects also when they are virtual, which the SDK treats as a template without a name.
+const fontPolicy = { ...policy, frameElements: [element("Font"), element("FontFamily")] };
 const decoder = new TextDecoder("utf-8", { fatal: true });
 // This file is shared with wow-addon-dev. Each limit is at least four times the largest value measured
 // on real add-ons; the largest single file was a 13 MB TOC.
@@ -212,7 +230,8 @@ function spellAsOnDisk(value, actualParts) {
 }
 
 async function inspectAddonSources(directory, manifestName, sdk, settings = {}, options = {}) {
-    const { repeatIncludes = true, signal, isCancelled = () => false } = options;
+    // collectFrames: also return the global names that XML frames declare, in load order.
+    const { repeatIncludes = true, collectFrames = false, signal, isCancelled = () => false } = options;
     const limits = securityLimits(options.limits);
     checkCancellation(signal);
     if (isCancelled()) return { manifestStatus: "cancelled", notes: [], parserErrors: [], savedVariables: [], files: [], skippedTocEntries: 0, cancelled: true };
@@ -345,6 +364,14 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     const expandedXml = new Set();
     const ancestors = new Set();
     const xmlCache = new Map();
+    // XML text kept until the file's frames are analysed, after its Includes.
+    const xmlText = new Map();
+    let templates = [];
+    if (collectFrames) {
+        result.declarations = [];
+        // XML files with an error, such as a syntax error. Their frames are unknown.
+        result.xmlErrors = [];
+    }
     const maxReportEntries = 10000;
     let parsedXmlReferences = 0;
 
@@ -361,8 +388,10 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
             return undefined;
         }
         if (text === undefined) return undefined;
+        if (collectFrames) xmlText.set(identity, text);
         const analysis = sdk.analyzeXml(text, displayFile, { addonId: path.basename(directory), policy });
         if (!continueScan()) return undefined;
+        if (collectFrames && analysis.diagnostics.some(issue => issue.severity === "error")) result.xmlErrors.push(name);
         if (!analysis.complete) {
             result.notes.push(name + ": incomplete XML analysis. See XML diagnostics for syntax or schema issues.");
         }
@@ -436,9 +465,35 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
                 const source = { ...reference.target.source, file };
                 await visit(reference.kind, { ...reference.target, source }, path.dirname(relativeFile), depth + 1);
             }
+            if (collectFrames) analyzeFrames(resolved.identity, file);
         } finally {
             ancestors.delete(identity);
+            xmlText.delete(resolved.identity);
         }
+    }
+
+    // Frames are analysed after the file's Includes, so templates from included files are known.
+    // A file that cannot be analysed passes the earlier templates on, as the SDK's example does.
+    function analyzeFrames(identity, file) {
+        const text = xmlText.get(identity);
+        xmlText.delete(identity);
+        if (text === undefined || !continueScan()) return;
+        const analysis = sdk.analyzeXml(text, file, { addonId: path.basename(directory), policy: framePolicy, templates });
+        if (!continueScan()) return;
+        const added = analysis.templates.length - templates.length;
+        if (!countParserItems(analysis.declarations.length + Math.max(0, added))) return;
+        result.declarations.push(...analysis.declarations);
+        if (!analysis.diagnostics.some(issue => issue.severity === "error")) templates = analysis.templates;
+        if (/<Font(?:Family)?\b/.test(text)) result.declarations.push(...fontDeclarations(text, file));
+    }
+
+    // Only names written out in full: a $parent name of a font is not resolved here.
+    function fontDeclarations(text, file) {
+        const fonts = sdk.analyzeXml(text, file, { addonId: path.basename(directory), policy: fontPolicy });
+        const named = fonts.frames.filter(frame => frame.name?.mappings?.every(mapping => mapping.kind === "literal"));
+        if (!countParserItems(named.length)) return [];
+        return named.map(frame => ({ name: frame.name.value, kind: "font", activationState: "unknown",
+            addonId: path.basename(directory), source: frame.name.source }));
     }
 
     for (const { entry, expanded } of selected) {
@@ -483,4 +538,4 @@ async function findFileReferenceProblems(directory, manifestName, sdk, report = 
     };
 }
 
-module.exports = { defaultSecurityLimits, estimateTocItems, findFileReferenceProblems, inspectAddonSources };
+module.exports = { defaultSecurityLimits, estimateTocItems, findFileReferenceProblems, frameElementNames, inspectAddonSources };

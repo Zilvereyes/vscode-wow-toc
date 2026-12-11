@@ -83,3 +83,8 @@ npm test
 
 LuaLS SavedVariables sync uses its own setting, `zilvereyes.wowToc.savedVariablesManifest`.
 
+### XML frame names for LuaLS
+
+LuaLS already knows the globals that an add-on's Lua files define, but not the names its XML frames create. Set `zilvereyes.wowToc.addonGlobalsManifest` to a TOC filename in the workspace root to generate `Editor/LuaLS/AddOnGlobals.lua`. It lists the frames, regions, fonts and named child textures of the XML files the TOC loads for the selected client, in load order, with `$parent` names and the children of templates from earlier files resolved.
+
+The file is updated when a TOC or XML file in the folder changes, and when the client or text locale setting changes. It follows the same limits as the file reference warnings. When a check is incomplete, the file is left as it was and the Output channel **WoW TOC AddOn Globals** says why. A file without the generated header, or one with unsaved edits in the editor, is never overwritten. Globals of the add-on's dependencies are not included yet.
