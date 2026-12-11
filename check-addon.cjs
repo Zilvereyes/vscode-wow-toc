@@ -65,7 +65,9 @@ function buildReport(directory, manifest, settings, result) {
         if (!result.files.length) line("  No active Lua or XML references");
         for (const [index, row] of result.files.entries()) {
             const display = row.file ? relative(row.file) : row.target.value;
-            const state = (statuses[row.status] ?? row.status) + (row.actual === undefined ? "" : ", written " + row.target.value);
+            const wrongCase = row.status === "wrong-case" ? "" : ", wrong case";
+            const state = (statuses[row.status] ?? row.status) +
+                (row.actual === undefined ? "" : wrongCase + ", written " + row.target.value);
             line("  " + (index + 1) + ". " + "  ".repeat(Math.min(row.depth, 8)),
                 row.file ? { text: display, uri: vscode.Uri.file(row.file) } : display,
                 "  [" + labels[row.kind] + ", " + state + "]  ",

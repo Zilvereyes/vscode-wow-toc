@@ -27,6 +27,8 @@ const defaultSecurityLimits = Object.freeze({
     maxElapsedMs: 10000,
     // The SDK's TOC parser has no limits of its own, and its memory grows with the number of lines.
     maxTocLines: 400000,
+    // Folder names read to compare upper/lower case. Past this, the check goes on without comparing case.
+    maxListedNames: 4000,
 });
 
 function securityLimits(overrides = {}) {
@@ -114,16 +116,33 @@ function checkCancellation(signal) {
 // Only A-Z are folded, as in the SDK's file-references package. Other names fall back to the file system's own lookup.
 const foldCase = name => name.replace(/[A-Z]/g, letter => letter.toLowerCase());
 
-// Lists each folder once per check. A failed listing leaves the file system's own lookup to decide.
+// Reads one folder within the check's budget of names. Undefined leaves the file system's own lookup to decide.
+async function readNames(directory, listings) {
+    if (listings.remaining <= 0) return undefined;
+    const exact = new Set();
+    const folded = new Map();
+    try {
+        // The iterator closes the folder when the loop ends early.
+        for await (const entry of await fs.opendir(directory, { bufferSize: 1024 })) {
+            if (--listings.remaining < 0) {
+                listings.exhausted();
+                return undefined;
+            }
+            exact.add(entry.name);
+            folded.set(foldCase(entry.name), [...folded.get(foldCase(entry.name)) ?? [], entry.name]);
+        }
+    } catch {
+        return undefined;
+    }
+    return { exact, folded };
+}
+
+// Lists each folder once per check.
 async function listNames(directory, listings, signal) {
-    let listing = listings.get(directory);
+    let listing = listings.folders.get(directory);
     if (!listing) {
-        listing = fs.readdir(directory).then(names => {
-            const folded = new Map();
-            for (const name of names) folded.set(foldCase(name), [...folded.get(foldCase(name)) ?? [], name]);
-            return { exact: new Set(names), folded };
-        }, () => undefined);
-        listings.set(directory, listing);
+        listing = readNames(directory, listings);
+        listings.folders.set(directory, listing);
     }
     const result = await listing;
     checkCancellation(signal);
@@ -139,7 +158,8 @@ async function nameOnDisk(directory, part, listings, signal) {
     return { name: matches[0] ?? part };
 }
 
-async function lookup(root, value, relativeDirectory = ".", signal, listings = new Map()) {
+// Without listings, names are looked up as the file system does and upper/lower case is not compared.
+async function lookup(root, value, relativeDirectory = ".", signal, listings) {
     checkCancellation(signal);
     const parts = relativeParts(value);
     if (!parts?.length) return { status: "unverifiable" };
@@ -152,7 +172,7 @@ async function lookup(root, value, relativeDirectory = ".", signal, listings = n
     let folder = "root";
     for (const [index, part] of segments.entries()) {
         checkCancellation(signal);
-        const onDisk = await nameOnDisk(current, part, listings, signal);
+        const onDisk = listings ? await nameOnDisk(current, part, listings, signal) : { name: part };
         if (onDisk.status) return { status: onDisk.status };
         if (index >= directoryParts.length) actualParts.push(onDisk.name);
         current = path.join(current, onDisk.name);
@@ -190,9 +210,14 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     if (isCancelled()) return { manifestStatus: "cancelled", notes: [], parserErrors: [], savedVariables: [], files: [], skippedTocEntries: 0, cancelled: true };
     const root = await fs.realpath(directory);
     checkCancellation(signal);
-    const listings = new Map();
-    const manifest = await lookup(root, manifestName, ".", signal, listings);
+    // The TOC is parsed and watched under the name it was given, so that name must exist as written.
+    const manifest = await lookup(root, manifestName, ".", signal);
     const result = { manifestStatus: manifest.status, notes: [], parserErrors: [], savedVariables: [], files: [], skippedTocEntries: 0 };
+    const listings = { folders: new Map(), remaining: limits.maxListedNames, exhausted() {
+        if (this.reported) return;
+        this.reported = true;
+        result.notes.push("Upper/lower case is not compared in folders read after " + limits.maxListedNames + " names.");
+    } };
     if (manifest.status === "cancelled") {
         result.cancelled = true;
         return result;
@@ -361,7 +386,8 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
         const relativeFile = resolved.file && path.relative(root, resolved.file);
         const file = relativeFile && path.join(directory, relativeFile);
         const row = { kind, target, file, depth, status: resolved.status };
-        // Windows loads the file anyway, so a wrong-case XML file is still traversed below.
+        // Windows loads the file anyway, so a wrong-case XML file is still traversed below. A later
+        // cycle or incomplete status keeps `actual`, so the case warning is still reported.
         if (resolved.actual) Object.assign(row, { status: "wrong-case", actual: spellAsOnDisk(target.value, resolved.actual) });
         if (!file || (kind !== "toc" && kind !== "include") || !/\.xml$/i.test(file)) {
             result.files.push(row);
@@ -425,7 +451,7 @@ async function findFileReferenceProblems(directory, manifestName, sdk, report = 
     const wrongCaseByFile = new Map();
     let diagnosticCount = parserErrors.length;
     for (const { kind, target, status, actual } of result.files) {
-        const byFile = status === "missing" ? missingByFile : status === "wrong-case" ? wrongCaseByFile : undefined;
+        const byFile = status === "missing" ? missingByFile : actual !== undefined ? wrongCaseByFile : undefined;
         if (!byFile) continue;
         if (diagnosticCount >= maxProblemDiagnostics) {
             truncate(result, "Reference diagnostics stopped at the " + limits.maxDiagnostics + " diagnostic limit.");
