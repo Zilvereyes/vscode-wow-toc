@@ -1,3 +1,4 @@
+const path = require("node:path");
 const { TextDecoder, TextEncoder } = require("node:util");
 const { readGeneratedFile, replaceGeneratedFile } = require("./saved-variables-file.cjs");
 
@@ -29,11 +30,20 @@ async function syncGeneratedFile(vscode, folder, filename, header, text, { isCur
     if (normalized !== undefined && !normalized.startsWith(header)) {
         throw new Error("Editor/LuaLS/" + filename + " already contains a hand-written file.");
     }
+    const target = vscode.Uri.joinPath(folder.uri, "Editor", "LuaLS", filename);
     if (previous === undefined) {
-        await replaceGeneratedFile(folder.uri.fsPath, filename, undefined, encoder.encode(text), { beforeReplace: async () => stale() });
+        // An open editor may hold unsaved text for a file that was deleted on disk. That text wins.
+        const unsaved = () => vscode.workspace.textDocuments.some(document => document.isDirty &&
+            document.uri.scheme === "file" && path.relative(document.uri.fsPath, target.fsPath) === "");
+        if (unsaved()) throw changed();
+        await replaceGeneratedFile(folder.uri.fsPath, filename, undefined, encoder.encode(text), {
+            beforeReplace: async () => {
+                stale();
+                if (unsaved()) throw changed();
+            },
+        });
         return true;
     }
-    const target = vscode.Uri.joinPath(folder.uri, "Editor", "LuaLS", filename);
     const document = await vscode.workspace.openTextDocument(target);
     if (document.isDirty || document.getText().replace(/\r\n/g, "\n") !== normalized) throw changed();
     const version = document.version;

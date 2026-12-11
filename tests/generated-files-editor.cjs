@@ -73,6 +73,28 @@ exports.run = async () => {
         await fs.writeFile(path.join(root, "GlobalsUpper.XML"), ui('  <Frame name="GlobalsUpperChanged"/>'));
         await waitFor(async () => /GlobalsUpperChanged = nil/.test(await read(globalsFile)), "a change to an upper-case XML file updates the file");
 
+        // A folder whose name starts with ".." is inside the add-on, so its XML changes are watched.
+        await fs.mkdir(path.join(root, "..shared"), { recursive: true });
+        await fs.writeFile(path.join(root, "..shared", "Shared.xml"), ui('  <Frame name="GlobalsSharedFrame"/>'));
+        await fs.writeFile(toc, originalToc + "\r\nGlobalsCheck.xml\r\n..shared\\Shared.xml\r\n");
+        await waitFor(async () => /GlobalsSharedFrame = nil/.test(await read(globalsFile)), "XML in a ..shared folder is listed");
+        await fs.writeFile(path.join(root, "..shared", "Shared.xml"), ui('  <Frame name="GlobalsSharedChanged"/>'));
+        await waitFor(async () => /GlobalsSharedChanged = nil/.test(await read(globalsFile)), "a change in a ..shared folder updates the file");
+
+        // Unsaved text for a file deleted on disk wins: the file is not created again.
+        const deleted = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(globalsFile)));
+        await deleted.edit(edit => edit.insert(new vscode.Position(2, 0), "-- unsaved\n"));
+        await fs.rm(globalsFile);
+        await fs.writeFile(path.join(root, "GlobalsCheck.xml"), ui('  <Frame name="GlobalsWhileDeleted"/>'));
+        await sleep(2500);
+        await assert.rejects(fs.access(globalsFile));
+        await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+        await waitFor(async () => {
+            await fs.writeFile(path.join(root, "GlobalsCheck.xml"), ui('  <Frame name="GlobalsAfterDelete"/>'));
+            await sleep(500);
+            return /GlobalsAfterDelete = nil/.test(await read(globalsFile));
+        }, "AddOnGlobals.lua is created again after the editor is closed");
+
         // An open editor with unsaved changes wins, and so does a hand-written file.
         const document = await vscode.workspace.openTextDocument(vscode.Uri.file(globalsFile));
         const editor = await vscode.window.showTextDocument(document);

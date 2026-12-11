@@ -70,7 +70,8 @@ function watchAddonGlobals(folder, manifest, output, queue) {
     const inFolder = uri => {
         if (uri.scheme !== "file" || !/\.(?:toc|xml)$/i.test(uri.path)) return false;
         const relative = path.relative(folder.uri.fsPath, uri.fsPath);
-        return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+        // ".." only as a whole path segment: a name such as "..shared" is inside the folder.
+        return relative !== "" && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
     };
     const schedule = uri => { if (!uri || inFolder(uri)) runner.schedule(); };
     const events = [

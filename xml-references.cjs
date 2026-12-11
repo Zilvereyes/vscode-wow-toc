@@ -188,7 +188,8 @@ async function nameOnDisk(directory, part, listings, signal) {
 async function lookup(root, value, relativeDirectory = ".", signal, listings) {
     checkCancellation(signal);
     const parts = relativeParts(value);
-    if (!parts?.length) return { status: "unverifiable" };
+    // A path that leaves the add-on folder or that no file can have is not looked up.
+    if (!parts?.length) return { status: "unverifiable", unchecked: true };
     // References are relative to the XML file. Recheck the entire path from the add-on root.
     const directoryParts = relativeDirectory.split(path.sep).filter(part => part !== ".");
     const segments = [...directoryParts, ...parts];
@@ -427,6 +428,7 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
         const relativeFile = resolved.file && path.relative(root, resolved.file);
         const file = relativeFile && path.join(directory, relativeFile);
         const row = { kind, target, file, depth, status: resolved.status };
+        if (resolved.unchecked) row.unchecked = true;
         // Windows loads the file anyway, so a wrong-case XML file is still traversed below. A later
         // cycle or incomplete status keeps `actual`, so the case warning is still reported.
         if (resolved.actual) Object.assign(row, { status: "wrong-case", actual: spellAsOnDisk(target.value, resolved.actual) });

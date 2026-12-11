@@ -110,6 +110,30 @@ test("an XML file that cannot be read keeps the existing file, and a cancelled c
     await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk, {}, { signal: controller.signal }), { name: "AbortError" });
 });
 
+test("an XML path that cannot be verified keeps the existing file", async t => {
+    const root = await addon(t, {
+        "Demo.toc": "A.xml\nB.xml\n",
+        "A.xml": ui('  <Frame name="DemoA"/>'),
+        "b.XML": ui('  <Frame name="DemoLower"/>'),
+        "B.Xml": ui('  <Frame name="DemoMixed"/>'),
+    });
+    const names = await fs.readdir(root);
+    // A case-sensitive file system keeps both names, and B.xml then matches two files when case is ignored.
+    // A case-insensitive one keeps one of them, and B.xml is found.
+    if (names.includes("b.XML") && names.includes("B.Xml")) {
+        await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk), /B\.xml cannot be verified, so AddOn globals were not updated\./);
+    }
+    await fs.rm(path.join(root, "b.XML"), { force: true });
+    await fs.rm(path.join(root, "B.Xml"), { force: true });
+    await fs.mkdir(path.join(root, "B.xml"));
+    await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk), /B\.xml cannot be verified, so AddOn globals were not updated\./);
+    // A path that leaves the add-on folder is noted and left out.
+    await fs.writeFile(path.join(root, "Demo.toc"), "A.xml\n..\\Other\\Frames.xml\n");
+    const outside = await createAddonGlobals(root, "Demo.toc", sdk);
+    assert.deepEqual(outside.globals, ["DemoA"]);
+    assert.ok(outside.notes.includes("..\\Other\\Frames.xml: not checked, so its frames are not listed."));
+});
+
 test("the frame element list holds each name once", () => {
     assert.equal(new Set(frameElementNames).size, frameElementNames.length);
     assert.ok(Object.isFrozen(frameElementNames));

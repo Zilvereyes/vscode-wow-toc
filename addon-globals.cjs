@@ -32,12 +32,21 @@ async function createAddonGlobals(directory, manifestName, sdk, settings = {}, o
     // may hold frames that are not listed.
     // XML that has no error but nothing the SDK can analyse, such as a Ui root without the UI namespace,
     // is left out with a note, as the file reference check does.
+    // A path in the add-on that cannot be verified, such as a link, may lead to XML with frames.
+    // A path that leaves the add-on folder is outside this file, like a dependency, and is noted.
+    const xmlRows = result.files.filter(row => row.status === "unverifiable" && /\.xml$/i.test(row.target.value));
+    const unverifiable = xmlRows.find(row => !row.unchecked);
+    if (unverifiable) {
+        throw new Error(unverifiable.target.value + " cannot be verified, so AddOn globals were not updated.");
+    }
+    const notes = [...result.notes];
+    for (const row of xmlRows) notes.push(row.target.value + ": not checked, so its frames are not listed.");
     if (result.xmlErrors.length) {
         throw new Error(result.xmlErrors[0] + " could not be read or contains errors, so AddOn globals were not updated.");
     }
     const created = sdk.createLuaLsGlobals(result.declarations);
     if (!created.text.startsWith(generatedHeader)) throw new Error("Unrecognized LuaLS globals file header.");
-    return { text: created.text, globals: created.globals, notes: result.notes };
+    return { text: created.text, globals: created.globals, notes };
 }
 
 module.exports = { createAddonGlobals, filename, generatedHeader };
