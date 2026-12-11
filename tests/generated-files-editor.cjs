@@ -60,6 +60,19 @@ exports.run = async () => {
         await set("xmlReferenceClient", "retail");
         await waitFor(async () => /GlobalsRetailOnly = nil/.test(await read(globalsFile)), "a client change updates AddOnGlobals.lua");
 
+        // Quick client changes: a replaced run writes nothing, so the last setting wins.
+        await set("xmlReferenceClient", "classic-era");
+        await set("xmlReferenceClient", "retail");
+        await sleep(3000);
+        assert.match(await read(globalsFile), /GlobalsRetailOnly = nil/);
+
+        // An XML file with an upper-case extension, changed outside the editor, updates the file.
+        await fs.writeFile(path.join(root, "GlobalsUpper.XML"), ui('  <Frame name="GlobalsUpperFrame"/>'));
+        await fs.writeFile(toc, originalToc + "\r\nGlobalsCheck.xml\r\nGlobalsUpper.XML\r\n[AllowLoadGameType standard] GlobalsRetail.xml\r\n");
+        await waitFor(async () => /GlobalsUpperFrame = nil/.test(await read(globalsFile)), "an upper-case XML file is listed");
+        await fs.writeFile(path.join(root, "GlobalsUpper.XML"), ui('  <Frame name="GlobalsUpperChanged"/>'));
+        await waitFor(async () => /GlobalsUpperChanged = nil/.test(await read(globalsFile)), "a change to an upper-case XML file updates the file");
+
         // An open editor with unsaved changes wins, and so does a hand-written file.
         const document = await vscode.workspace.openTextDocument(vscode.Uri.file(globalsFile));
         const editor = await vscode.window.showTextDocument(document);

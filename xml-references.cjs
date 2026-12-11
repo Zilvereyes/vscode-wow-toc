@@ -369,7 +369,7 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
     let templates = [];
     if (collectFrames) {
         result.declarations = [];
-        // XML files with an error, such as a syntax error. Their frames are unknown.
+        // XML files that could not be read or have an error, such as a syntax error. Their frames are unknown.
         result.xmlErrors = [];
     }
     const maxReportEntries = 10000;
@@ -384,6 +384,7 @@ async function inspectAddonSources(directory, manifestName, sdk, settings = {}, 
         } catch (error) {
             checkCancellation(signal);
             result.notes.push(name + ": unable to read XML (" + (error.code || error.name) + ").");
+            if (collectFrames) result.xmlErrors.push(name);
             xmlCache.set(identity, undefined);
             return undefined;
         }

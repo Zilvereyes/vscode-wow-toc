@@ -11,8 +11,15 @@ function changed() {
     return new Error("The generated editor file changed during synchronization.");
 }
 
-/** Returns true when the file was written, false when it already held text. */
-async function syncGeneratedFile(vscode, folder, filename, header, text) {
+/**
+ * Returns true when the file was written, false when it already held text.
+ * isCurrent() is checked again right before the file is written, so a run that is no longer wanted writes nothing.
+ */
+async function syncGeneratedFile(vscode, folder, filename, header, text, { isCurrent = () => true } = {}) {
+    const stale = () => {
+        if (!isCurrent()) throw Object.assign(new Error("A newer update replaced this one."), { name: "AbortError" });
+    };
+    stale();
     if (folder.uri.scheme !== "file") throw new Error("Editor files can only be generated in a local file workspace.");
     const current = await readGeneratedFile(folder.uri.fsPath, filename);
     const previousBytes = current.bytes;
@@ -23,7 +30,7 @@ async function syncGeneratedFile(vscode, folder, filename, header, text) {
         throw new Error("Editor/LuaLS/" + filename + " already contains a hand-written file.");
     }
     if (previous === undefined) {
-        await replaceGeneratedFile(folder.uri.fsPath, filename, undefined, encoder.encode(text));
+        await replaceGeneratedFile(folder.uri.fsPath, filename, undefined, encoder.encode(text), { beforeReplace: async () => stale() });
         return true;
     }
     const target = vscode.Uri.joinPath(folder.uri, "Editor", "LuaLS", filename);
@@ -37,6 +44,7 @@ async function syncGeneratedFile(vscode, folder, filename, header, text) {
     // Checked again by the writer before the backup and right before the rename,
     // so an edit made while the files are written is not lost.
     const beforeReplace = async () => {
+        stale();
         if (document.isDirty || document.version !== version) throw changed();
     };
     await replaceGeneratedFile(folder.uri.fsPath, filename, previousBytes, encoder.encode(text), { beforeReplace });

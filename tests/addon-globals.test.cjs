@@ -78,7 +78,7 @@ test("refuses to return a partial list, so an existing file keeps its names", as
         /stopped after 1 unique XML files\. AddOn globals were not updated\./);
     await assert.rejects(createAddonGlobals(root, "Missing.toc", sdk), /Missing\.toc is missing/);
     await fs.writeFile(path.join(root, "B.xml"), ui('  <Frame name="DemoB">'));
-    await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk), /B\.xml contains errors, so AddOn globals were not updated\./);
+    await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk), /B\.xml could not be read or contains errors, so AddOn globals were not updated\./);
     // A Ui root without the UI namespace has no error, so the other files still count.
     await fs.writeFile(path.join(root, "B.xml"), '<Ui>\n  <Frame name="DemoB"/>\n</Ui>\n');
     const partial = await createAddonGlobals(root, "Demo.toc", sdk);
@@ -86,6 +86,28 @@ test("refuses to return a partial list, so an existing file keeps its names", as
     assert.ok(partial.notes.some(note => /^B\.xml: incomplete XML analysis/.test(note)));
     await fs.writeFile(path.join(root, "Bad.toc"), "## Interface: 11508\n## Title [Unrecognized]: Test\nA.xml\n");
     await assert.rejects(createAddonGlobals(root, "Bad.toc", sdk), /Bad\.toc is invalid, so AddOn globals were not updated\./);
+});
+
+test("an XML file that cannot be read keeps the existing file, and a cancelled check returns nothing", async t => {
+    const root = await addon(t, {
+        "Demo.toc": "A.xml\nB.xml\n",
+        "A.xml": ui('  <Frame name="DemoA"/>'),
+        "B.xml": ui('  <Frame name="DemoB"/>'),
+    });
+    const fsPromises = require("node:fs/promises");
+    const open = fsPromises.open;
+    fsPromises.open = async (file, ...rest) => {
+        if (path.basename(String(file)) === "B.xml") throw Object.assign(new Error("denied"), { code: "EACCES" });
+        return open(file, ...rest);
+    };
+    t.after(() => { fsPromises.open = open; });
+    await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk),
+        /B\.xml could not be read or contains errors, so AddOn globals were not updated\./);
+    fsPromises.open = open;
+    await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk, {}, { isCancelled: () => true }), { name: "AbortError" });
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(createAddonGlobals(root, "Demo.toc", sdk, {}, { signal: controller.signal }), { name: "AbortError" });
 });
 
 test("the frame element list holds each name once", () => {
