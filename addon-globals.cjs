@@ -39,13 +39,16 @@ async function dependencyFrames(dependency, sdk, settings, options) {
         return { note: error.code ? "could not be read (" + error.code + ")" : "could not be checked" };
     }
     if (result.cancelled) throw abortError();
-    if (result.manifestStatus !== "found") return { note: dependency.manifest + " is " + result.manifestStatus };
-    if (result.parserErrors.length) return { note: dependency.manifest + " contains errors" };
-    if (result.truncated) return { note: result.truncationMessage.replace(/\.$/, ""), bytesRead: result.bytesRead };
-    if (result.xmlErrors.length) return { note: result.xmlErrors[0] + " could not be read or contains errors" };
+    // Every result below counts the bytes read, also when the dependency is left out,
+    // so that the shared byte limit holds.
+    const leftOut = note => ({ note, bytesRead: result.bytesRead });
+    if (result.manifestStatus !== "found") return leftOut(dependency.manifest + " is " + result.manifestStatus);
+    if (result.parserErrors.length) return leftOut(dependency.manifest + " contains errors");
+    if (result.truncated) return leftOut(result.truncationMessage.replace(/\.$/, ""));
+    if (result.xmlErrors.length) return leftOut(result.xmlErrors[0] + " could not be read or contains errors");
     const xmlRows = result.files.filter(row => row.status === "unverifiable" && /\.xml$/i.test(row.target.value));
     const unverifiable = xmlRows.find(row => !row.unchecked);
-    if (unverifiable) return { note: unverifiable.target.value + " cannot be verified" };
+    if (unverifiable) return leftOut(unverifiable.target.value + " cannot be verified");
     const notes = [...result.notes];
     for (const row of xmlRows) notes.push(row.target.value + ": not checked, so its frames are not listed.");
     // The client does not load a missing file either, but the user does not see the dependency's warnings.
