@@ -216,6 +216,23 @@ test("dependencies share one byte budget instead of one each", async t => {
     assert.match(result.notes[0], /^BLib: Reference check stopped before exceeding the \d+ byte total-file limit, so its frames are not listed\.$/);
 });
 
+test("a dependency left out for an error still uses up the bytes it read", async t => {
+    const pad = bytes => "<!--" + "x".repeat(bytes) + "-->\n";
+    const root = await addon(t, {
+        "Demo/Demo.toc": "## Dependencies: ALib, BLib\nDemo.xml\n",
+        "Demo/Demo.xml": ui('  <Frame name="DemoFrame"/>'),
+        "ALib/ALib.toc": "A.xml\n",
+        "ALib/A.xml": ui(pad(600) + '  <Frame name="ALibFrame">'),
+        "BLib/BLib.toc": "B.xml\n",
+        "BLib/B.xml": ui(pad(600) + '  <Frame name="BLibFrame"/>'),
+    });
+    // ALib has an error and is left out, but the bytes it read count against the shared limit.
+    const result = await createAddonGlobals(path.join(root, "Demo"), "Demo.toc", sdk, {}, { limits: { maxTotalBytes: 1000 } });
+    assert.deepEqual(result.globals, ["DemoFrame"]);
+    assert.equal(result.notes[0], "ALib: A.xml could not be read or contains errors, so its frames are not listed.");
+    assert.match(result.notes[1], /^BLib: Reference check stopped before exceeding the \d+ byte total-file limit, so its frames are not listed\.$/);
+});
+
 test("the frame element list holds each name once", () => {
     assert.equal(new Set(frameElementNames).size, frameElementNames.length);
     assert.ok(Object.isFrozen(frameElementNames));
